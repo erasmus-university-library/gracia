@@ -26,6 +26,7 @@ from gracia.graph import (
     streaming_serialize,
 )
 from gracia.main import init_from_settings, opened, shutdown
+from gracia.ocfl import remove_repository
 from gracia.store import DEFAULT_REPOSITORY, NoSuchRepository, Store
 from gracia.types.application import Application
 from gracia.utils import assets, config, passwords, xslt
@@ -403,6 +404,25 @@ def cmd_repo_create(args) -> int:
                 preset=args.preset,
             )
             print(f"created repository {repo}")
+    return 0
+
+
+def cmd_repo_drop(args) -> int:
+    """Removes every trace of repositories: the schema, the row in `main` and the
+    storage. Only repositories with `test` in the id; one that is not there is not an
+    error."""
+    storage_dir = _settings(args).get("gracia.storage_dir")
+    for repo in args.ids:
+        if "test" not in repo:
+            raise ValueError(f"only a test repository can be dropped, not {repo}")
+    with _application(args) as application:
+        for repo in args.ids:
+            dropped = application.drop_test_repository(repo)
+            removed = bool(storage_dir) and remove_repository(storage_dir, repo)
+            if dropped or removed:
+                print(f"dropped repository {repo}")
+            else:
+                print(f"no repository {repo}")
     return 0
 
 
@@ -1098,6 +1118,11 @@ def build_parser() -> argparse.ArgumentParser:
         f"{', '.join(presets.names())} (default %(default)s)",
     )
     q.set_defaults(func=cmd_repo_create)
+    q = rsub.add_parser(
+        "drop", help="remove repositories: the database schema and the storage"
+    )
+    q.add_argument("ids", nargs="+", metavar="ID")
+    q.set_defaults(func=cmd_repo_drop)
     q = rsub.add_parser(
         "set", help="set the timezone and the locale of the repository (-r)"
     )

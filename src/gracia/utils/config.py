@@ -32,6 +32,7 @@ def read(path: str | Path | None) -> dict[str, str]:
         "gracia.jobs_dir",
         "gracia.cache_dir",
         "gracia.index_dir",
+        "gracia.storage_dir",
     ):  # from the config file
         if settings.get(key) and not Path(settings[key]).is_absolute():
             settings[key] = str(path.parent / settings[key])

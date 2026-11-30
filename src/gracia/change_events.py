@@ -4,6 +4,7 @@ import os
 import threading
 import time
 from collections import deque
+from concurrent import futures
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,12 +12,17 @@ from pathlib import Path
 import pyoxigraph as ox
 from pyramid.threadlocal import manager
 
-from gracia.graph import dataset_rdfxml, serialize_bytes
+from gracia.graph import Graph, dataset_rdfxml, serialize_bytes
+from gracia.ocfl import OcflTarStore, repository_root, sync_storage
 
 # the most rows a batch takes off the queue, and so the most records of an event ...
 BATCH = 5000
 # ... and the most bytes of sources it reads (what the records are made of)
 BATCH_BYTES = 20_000_000
+# threads that write the tar files of a batch, beside the rest of the work (docs,
+# index); more were slower in a measurement: the work is Python, which one lock
+# serializes
+STORAGE_THREADS = 1
 POLL = 1.0  # seconds between looks, when nothing wakes the worker
 MAX_PAUSE = 60  # seconds: the longest the worker waits after a failure
 KINDS = ("insert", "update", "delete", "ref_update")
@@ -61,6 +67,8 @@ class ChangeEventsWorker:
         registry,
         *,
         lock_dir=None,
+        storage_dir=None,
+        storage_threads: int = STORAGE_THREADS,
         poll: float = POLL,
         batch: int = BATCH,
         batch_bytes: int | None = BATCH_BYTES,
@@ -73,6 +81,11 @@ class ChangeEventsWorker:
         )
         self.batch_bytes = batch_bytes
         self.lock_dir = Path(lock_dir) if lock_dir else None
+        # where the records are kept as OCFL objects (a root per repository)
+        self.storage_dir = Path(storage_dir) if storage_dir else None
+        self.storage_pool = futures.ThreadPoolExecutor(
+            max_workers=max(1, storage_threads), thread_name_prefix="gracia-storage"
+        )
         self._thread: threading.Thread | None = None
         self._start_lock = threading.Lock()
         self._stopped = False
@@ -265,6 +278,43 @@ class ChangeEventsWorker:
                 total += len(changes)
         return total
 
+    def preserve_records(self, repo: str, changes, graphs) -> list[futures.Future]:
+        """Writes each record itself to its OCFL tar file, as sorted N-Triples.
+
+        From the graph of the event, which is the record and the records it is made
+        of, only what is the record's own (`Graph.extract_record`). The blank nodes are
+        named by the record id, so the text is the same until the record changes, and
+        then no new version is made. A `ref_update` is a page that changed, not the
+        record. The writes are done by the threads of `storage_pool`, one object each
+        (the records of a batch are different objects); they are returned, and
+        `deliver` waits for them and syncs the batch once: the rows stay queued if
+        one fails.
+        """
+        if self.storage_dir is None:
+            return []
+        storage = OcflTarStore(repository_root(self.storage_dir, repo), sync_each=False)
+        storage.initialize()
+        writing = []
+        for change in changes:
+            message = f"{change.kind} of {change.record}"
+            if change.kind == "delete":
+                writing.append(
+                    self.storage_pool.submit(
+                        storage.delete_metadata, change.record, message
+                    )
+                )
+            elif change.kind != "ref_update":
+                own = Graph(graphs[change.record]).extract_record(
+                    change.record, change.record_id
+                )
+                data = own.serialize("ntriples").encode()
+                writing.append(
+                    self.storage_pool.submit(
+                        storage.write_metadata, change.record, data, message
+                    )
+                )
+        return writing
+
     def deliver(self, repo: str, entries) -> list[ChangeEvent]:
         cache = self.application.cache
         changes, graphs, made, gone = [], {}, [], []
@@ -280,29 +330,40 @@ class ChangeEventsWorker:
             changes.append(ChangeEvent(record_id, record, kind))
             if cache.keeps_graphs:
                 made.append((record_id, etag, dataset_rdfxml(graph)))
-        if made:
-            cache.keep(repo, made)  # one write for the batch
-        if gone and cache.keeps_graphs:
-            cache.forget(repo, gone)
-        manager.push(
-            {"self.registry": self.registry, "request": None}
-        )  # the files of the types are assets of the self.registry
-        repository = self.application[repo]
+        # the tar files are written by the threads while the caches, the docs and the
+        # subscribers (the search index) are made
+        writing = self.preserve_records(repo, changes, graphs)
         try:
-            docs = (
-                self._make_docs(
-                    repository,
-                    changes,
-                    graphs,
-                    {i: etag for i, _, _, etag, _ in entries},
+            if made:
+                cache.keep(repo, made)  # one write for the batch
+            if gone and cache.keeps_graphs:
+                cache.forget(repo, gone)
+            manager.push(
+                {"self.registry": self.registry, "request": None}
+            )  # the files of the types are assets of the self.registry
+            repository = self.application[repo]
+            try:
+                docs = (
+                    self._make_docs(
+                        repository,
+                        changes,
+                        graphs,
+                        {i: etag for i, _, _, etag, _ in entries},
+                    )
+                    if graphs
+                    else {}
                 )
-                if graphs
-                else {}
-            )
-            self._notify(RecordsChanged(repository, changes, graphs, docs))
+                self._notify(RecordsChanged(repository, changes, graphs, docs))
+            finally:
+                repository.close()
+                manager.pop()
         finally:
-            repository.close()
-            manager.pop()
+            # a write is never left running: a retry would meet it
+            futures.wait(writing)
+        for write in writing:
+            write.result()  # the first error
+        if writing:
+            sync_storage()  # one sync for the batch, before its rows are done
         return changes
 
     def _make_docs(self, repository, changes, graphs, etags) -> dict[str, dict]:

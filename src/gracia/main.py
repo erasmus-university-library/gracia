@@ -18,7 +18,13 @@ from gracia import (
     templates,
 )
 from gracia.cache import Cache
-from gracia.change_events import BATCH, BATCH_BYTES, POLL, ChangeEventsWorker
+from gracia.change_events import (
+    BATCH,
+    BATCH_BYTES,
+    POLL,
+    STORAGE_THREADS,
+    ChangeEventsWorker,
+)
 from gracia.database import Database
 from gracia.jobs import job as jobs_job
 from gracia.jobs.stage import Stage
@@ -116,6 +122,10 @@ def includeme(config: Configurator) -> None:
             application,
             config.registry,
             lock_dir=ChangeEventsWorker.lock_dir_for(settings),
+            storage_dir=settings.get("gracia.storage_dir") or None,
+            storage_threads=int(
+                settings.get("gracia.storage_threads") or STORAGE_THREADS
+            ),
             batch=int(settings.get("gracia.worker.batch") or BATCH),
             batch_bytes=int(settings.get("gracia.worker.batch_bytes") or BATCH_BYTES),
             poll=float(settings.get("gracia.worker.poll") or POLL),

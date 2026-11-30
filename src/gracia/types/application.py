@@ -103,6 +103,29 @@ class Application:
         self.database.known.add(repo_id)
         return not existed
 
+    def drop_test_repository(self, repo_id: str) -> bool:
+        """Removes the schema of a test repository and its row in `main`; False if
+        there was no such repository. Only a repository with `test` in its id can be
+        dropped. What the repository keeps outside the database (its storage) is not
+        here."""
+        if "test" not in repo_id:
+            raise ValueError(f"only a test repository can be dropped, not {repo_id}")
+        validate_repository_id(repo_id)
+        if not self.has_repository(repo_id):
+            return False
+        cursor = self.database.cursor()
+        try:
+            cursor.execute(f'DROP SCHEMA "{repo_id}" CASCADE')
+            cursor.execute(
+                "DELETE FROM main.repositories_last_modified_at WHERE repo_id = ?",
+                [repo_id],
+            )
+        finally:
+            cursor.close()
+        self.database.known.discard(repo_id)
+        self.registry["cache"].invalidate(repo_id)
+        return True
+
     def new_store(self, repo_id: str) -> Store:
         return new_store(self.database, repo_id, cache=self.cache)
 

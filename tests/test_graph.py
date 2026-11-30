@@ -539,3 +539,29 @@ class SelectTest(unittest.TestCase):
         for _ in range(3):
             Graph.validate_select("SELECT ?s WHERE { ?s ?p ?o }", self.PREFIXES)
         self.assertEqual(module._select_problem.cache_info().misses, 1)
+
+
+class ExtractRecordTest(unittest.TestCase):
+    def test_a_record_is_its_uri_and_its_blank_nodes_and_a_foreign_blank_node_is_an_error(
+        self,
+    ):
+        text = (
+            "<rec:work:1> <http://ex/p> _:b60000001_1 .\n"
+            "_:b60000001_1 <http://ex/q> _:b60000001_2 .\n"
+            '_:b60000001_2 <http://ex/r> "x" .\n'
+            "<rec:person:1> <http://ex/p> _:b50000001_1 .\n"
+            '_:b50000001_1 <http://ex/r> "y" .\n'
+        )
+        graph = Graph.parse(text, "ntriples")
+        found = graph.extract_record("rec:work:1", 60000001)
+        self.assertEqual(len(found), 3)
+        self.assertEqual(
+            found.serialize("ntriples"),
+            Graph.parse("\n".join(text.splitlines()[:3]), "ntriples").serialize(
+                "ntriples"
+            ),
+        )
+        self.assertEqual(len(graph.extract_record("rec:none:1", 1)), 0)
+        wrong = Graph.parse("<rec:work:1> <http://ex/p> _:other .\n", "ntriples")
+        with self.assertRaisesRegex(ValueError, "not named b60000001_"):
+            wrong.extract_record("rec:work:1", 60000001)

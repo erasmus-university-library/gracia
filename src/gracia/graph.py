@@ -260,6 +260,33 @@ class Graph:
     def extract(self, uri) -> Graph:
         return Graph(ox.Dataset(self._resource(self._term(uri))))
 
+    def extract_record(self, uri, record_id: int) -> Graph:
+        """The triples of a record: those of its uri and of its blank nodes.
+
+        An optimized version of `extract()` that exploits the format of the blank
+        nodes of the database, `b<record id>_<n>` (see `records.sql`): one pass over
+        the subjects, without following the blank nodes. It needs a graph made by the
+        store: a blank node of another name that the record or one of its own blank
+        nodes points at is an error (`ValueError`).
+        """
+        root = self._term(uri)
+        prefix = f"b{record_id}_"
+        found: list[ox.Quad] = []
+        for quad in self.dataset:
+            subject = quad.subject
+            if subject != root and not (
+                isinstance(subject, ox.BlankNode) and subject.value.startswith(prefix)
+            ):
+                continue
+            node = quad.object
+            if isinstance(node, ox.BlankNode) and not node.value.startswith(prefix):
+                raise ValueError(
+                    f"{uri}: the blank node _:{node.value} is not named "
+                    f"{prefix}<n>: not a record of the store"
+                )
+            found.append(quad)
+        return Graph(ox.Dataset(found))
+
     def orphaned_nodes(self) -> Graph:
         covered: set[ox.Quad] = set()
         for root in self.subjects():

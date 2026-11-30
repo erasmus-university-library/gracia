@@ -6,12 +6,16 @@
 # Organizations and collections have a parent now and then (a link, as every other).
 # The types, the doc and view stylesheets, the settings and the citations are the preset
 # `schemaorg` (src/gracia/presets/schemaorg.py).
+# Run again, it starts over: `test` is dropped first (its schema, its row in `main`, storage/test).
 # Needs `gracia serve-db` running and the venv active; run it where config.ini is.
 set -euo pipefail
 
 COUNT=${1:-100000}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+
+# start clean: drop the schema and its row in `main`, and the OCFL tars in storage/test
+gracia repo drop test
 
 (umask 077; echo sekretsekret > "$TMP/password")
 gracia repo create test --preset schemaorg --admin admin --admin-password-file "$TMP/password"
