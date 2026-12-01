@@ -240,6 +240,52 @@ class DocCacheTest(DocsCase):
         )  # the etag follows modified_at
         self.assertEqual(self.doc("rec:person:1")["given_name"], "Augusta")
 
+    def docs(self, uris, build_missing=True) -> dict:
+        with self.application["test_repo"] as repository:
+            return repository.store.get_doc_multi(uris, build_missing=build_missing)
+
+    def test_the_docs_of_many_records_are_made_at_once_and_the_kept_ones_are_used(self):
+        calls = self.make_counter()
+        uris = ["rec:person:1", "rec:thing:1", "rec:person:99", "rec:nothing:1"]
+        got = self.docs(uris)
+        self.assertEqual(list(got), ["rec:person:1", "rec:thing:1"])  # not the ones
+        self.assertEqual(len(calls), 1)  # that are not there; one run for both
+        self.assertEqual(got["rec:person:1"], self.doc("rec:person:1"))
+        self.assertEqual(got["rec:thing:1"], self.doc("rec:thing:1"))
+        self.assertEqual(len(calls), 1)  # the single ones were kept by the batch
+        self.assertEqual(
+            self.docs(["rec:thing:1", "rec:person:1"]).keys(),
+            {"rec:thing:1", "rec:person:1"},
+        )
+        self.assertEqual(len(calls), 1)  # all kept: nothing is made
+
+    def test_a_batch_makes_only_what_is_not_kept_and_is_right_after_a_change(self):
+        self.doc("rec:person:1")
+        calls = self.make_counter()
+        self.assertEqual(
+            self.docs(["rec:person:1", "rec:thing:1"]).keys(),
+            {"rec:person:1", "rec:thing:1"},
+        )
+        self.assertEqual(len(calls), 1)  # for the thing only
+        self.put(
+            ADA.replace('"Ada"', '"Augusta"').replace(
+                "2026-01-02T03:04:05Z", "2026-02-02T03:04:05Z"
+            )
+        )
+        got = self.docs(["rec:person:1", "rec:thing:1"])
+        self.assertEqual(got["rec:person:1"]["given_name"], "Augusta")  # not stale
+        self.assertEqual(len(calls), 2)
+
+    def test_without_build_missing_only_the_kept_docs_are_returned(self):
+        calls = self.make_counter()
+        self.assertEqual(
+            self.docs(["rec:person:1", "rec:thing:1"], build_missing=False), {}
+        )
+        self.assertEqual(calls, [])
+        self.doc("rec:person:1")
+        got = self.docs(["rec:person:1", "rec:thing:1"], build_missing=False)
+        self.assertEqual(list(got), ["rec:person:1"])
+
     def test_a_doc_made_by_other_stylesheets_is_not_used(self):
         calls = self.make_counter()
         self.doc("rec:person:1")

@@ -131,8 +131,8 @@ class GraphCacheStatsTest(BatchCase):
         )
         with self.app.new_store("main") as cached:
             cached.slug_lookup("work", "w")
-            cached.referencing_records(record_type=6)  # a page and its total
-            cached.count_referencing_records(record_type=6)
+            cached.referencing_records(record_type="work")  # a page and its total
+            cached.count_referencing_records(record_type="work")
         modified, now = held()
         self.assertIsInstance(modified, datetime.datetime)
         self.assertEqual(

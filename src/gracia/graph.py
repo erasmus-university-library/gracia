@@ -162,9 +162,13 @@ class Graph:
         self.dataset = ox.Dataset() if dataset is None else dataset
 
     @classmethod
-    def parse(cls, text: str, fmt: str) -> Self:
+    def parse(cls, text: str, fmt: str, base: str | None = None) -> Self:
         try:
-            quads = list(ox.parse(text.encode("utf-8"), format=cls.rdf_format(fmt)))
+            quads = list(
+                ox.parse(
+                    text.encode("utf-8"), format=cls.rdf_format(fmt), base_iri=base
+                )
+            )
         except (SyntaxError, ValueError) as err:
             raise ParseError(
                 f"This is not valid {fmt}: {str(err).splitlines()[0][:200]}"

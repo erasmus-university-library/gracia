@@ -1334,6 +1334,32 @@ class Store:
         )
         return count, oldest
 
+    def _referenced_id(self, record_uri: str | None) -> int | None:
+        """The id of the record that is pointed at (None: none was given)."""
+        if record_uri is None:
+            return None
+        record_id = self.record_id_of(record_uri)
+        if record_id is None:
+            raise ValueError(f"not the uri of a record of a type: {record_uri}")
+        return record_id
+
+    def _type_number(self, slug: str | None) -> int:
+        """The number of the type with the slug (0: none was given)."""
+        if slug is None:
+            return 0
+        number = self.type_numbers().get(slug)
+        if number is None:
+            raise ValueError(f"not the slug of a type: {slug}")
+        return number
+
+    def _record_uris(self, ids: list[int]) -> list[str]:
+        slugs = {number: slug for slug, number in self.type_numbers().items()}
+        found = []
+        for record_id in ids:
+            slug = slugs[record_id // uri.TYPE_BASE]
+            found.append(uri.record_uri(slug, record_id % uri.TYPE_BASE))
+        return found
+
     @staticmethod
     def _check_referencing(
         referenced_record_id: int | None,
@@ -1387,22 +1413,23 @@ class Store:
 
     def referencing_records(
         self,
-        referenced_record_id: int | None = None,
-        record_type: int = 0,
+        referenced_record_uri: str | None = None,
+        record_type: str | None = None,
         offset: int = 0,
         limit: int = PAGE_SIZE,
         include_non_public: bool = False,
         include_deleted: bool = False,
         state: str | None = None,
         ignore_cache: bool = False,
-    ) -> list[int]:
-        """The ids of the records that point at the record, one page of them, in the
-        order of `etags` (newest created first). `record_type` is the number of a type
-        (0: all of them). Give the record that is pointed at, the type, or both; the
-        type alone is the records of that type.
+    ) -> list[str]:
+        """The uris of the records that point at the record (`referenced_record_uri`),
+        one page of them, in the order of `etags` (newest created first).
+        `record_type` is the slug of a type (None: all of them). Give the record that
+        is pointed at, the type, or both; the type alone is the records of that type.
+        The cache keeps record ids: the uris are made of them.
 
         `include_deleted` (OAI-PMH) adds the records of the type that were deleted, so
-        only a `record_type` can be given with it, and no `referenced_record_id` or
+        only a `record_type` can be given with it, and no `referenced_record_uri` or
         `state` (`ValueError`): a record that is gone has no references and no state.
         The page is then sorted on when the records were modified, or deleted (`etags`
         is
@@ -1412,12 +1439,14 @@ class Store:
 
         A page is kept by the cache of the process, by its arguments, while the
         repository is not written (`ignore_cache`: not read, not kept)."""
+        referenced_record_id = self._referenced_id(referenced_record_uri)
+        type_number = self._type_number(record_type)
         self._check_referencing(
-            referenced_record_id, record_type, include_deleted, state
+            referenced_record_id, type_number, include_deleted, state
         )
-        deleted = self._deleted_where(record_type) if include_deleted else None
+        deleted = self._deleted_where(type_number) if include_deleted else None
         where = self._referencing_where(
-            referenced_record_id, record_type, include_non_public, state
+            referenced_record_id, type_number, include_non_public, state
         )
         if deleted is not None:
             sql = (
@@ -1439,7 +1468,7 @@ class Store:
             referencing = self.cache.stamped("referencing")
             key = referencing.hash_of(
                 referenced=referenced_record_id,
-                record_type=record_type,
+                record_type=type_number,
                 offset=offset,
                 limit=limit,
                 include_non_public=include_non_public,
@@ -1448,16 +1477,16 @@ class Store:
             )
             found = referencing.get_ids(self.repo, repo_last_modified_at, key)
             if found is not None:
-                return found
+                return self._record_uris(found)
         ids = [r[0] for r in self.con.execute(sql).fetchall()]
         if kept:
             referencing.put_ids(self.repo, repo_last_modified_at, key, ids)
-        return ids
+        return self._record_uris(ids)
 
     def count_referencing_records(
         self,
-        referenced_record_id: int | None = None,
-        record_type: int = 0,
+        referenced_record_uri: str | None = None,
+        record_type: str | None = None,
         include_non_public: bool = False,
         include_deleted: bool = False,
         state: str | None = None,
@@ -1465,12 +1494,14 @@ class Store:
     ) -> int:
         """How many records `referencing_records` has in all (kept the same way, by the
         arguments that count: every page of a listing has one total)."""
+        referenced_record_id = self._referenced_id(referenced_record_uri)
+        type_number = self._type_number(record_type)
         self._check_referencing(
-            referenced_record_id, record_type, include_deleted, state
+            referenced_record_id, type_number, include_deleted, state
         )
-        deleted = self._deleted_where(record_type) if include_deleted else None
+        deleted = self._deleted_where(type_number) if include_deleted else None
         where = self._referencing_where(
-            referenced_record_id, record_type, include_non_public, state
+            referenced_record_id, type_number, include_non_public, state
         )
         kept = self.cache is not None and not ignore_cache
         if kept:
@@ -1479,7 +1510,7 @@ class Store:
             referencing = self.cache.stamped("referencing")
             key = referencing.hash_of(
                 referenced=referenced_record_id,
-                record_type=record_type,
+                record_type=type_number,
                 include_non_public=include_non_public,
                 include_deleted=include_deleted,
                 state=state,
@@ -2263,31 +2294,61 @@ class Store:
         return {i: found[i] for i in record_ids}
 
     def get_doc(self, record_uri: str) -> dict | None:
-        """The doc of a record (None: there is no such record), made by the stylesheets
-        of the repository and kept by the cache, by the etag of the record. Only the
-        store of a repository (`Repository.store`) has the stylesheets."""
+        """The doc of a record (None: there is no such record): see `get_doc_multi`."""
+        return self.get_doc_multi([record_uri]).get(record_uri)
+
+    def get_doc_multi(self, record_uris, build_missing: bool = True) -> dict[str, dict]:
+        """The docs of the records, by record uri, in the order given (a record that is
+        not there has none), made by the stylesheets of the repository and kept by the
+        cache by the etag of the record: a kept doc is only used while the record, what
+        it is made of and the stylesheets are what it was made of. Only the store of a
+        repository (`Repository.store`) has the stylesheets.
+
+        A doc that is not kept is made now, for all of them at once (`build_missing`):
+        what is returned is right without waiting for the worker of the cache, which
+        is asked to make them too. Without `build_missing` the ones that are not kept
+        are left to the worker and are not in the result: a caller that can do without
+        them does not wait for the stylesheets."""
         if self.cache is None or self.repository is None:
             raise ValueError("a doc is made by the store of a repository with a cache")
-        record_id = self.record_id_of(record_uri)
-        if record_id is None:
-            return None
-        etag = self.etags([record_id])[record_id]
-        if etag is None:
-            return None
+        by_id: dict[int, str] = {}
+        for record_uri in record_uris:
+            record_id = self.record_id_of(record_uri)
+            if record_id is not None:
+                by_id[record_id] = record_uri
+        current = self.etags(list(by_id))
         docs = self.cache.docs
+        fingerprint = None
         if docs.keeps:
             fingerprint = docs.fingerprint(
                 self.repository, docs.compiled(self.repository)
             )
-            kept = docs.get(self.repo, record_id, etag, fingerprint)
+        found: dict[int, dict] = {}
+        missing: list[int] = []
+        for record_id in by_id:
+            etag = current[record_id]
+            if etag is None:  # there is no such record
+                continue
+            kept = None
+            if fingerprint is not None:
+                kept = docs.get(self.repo, record_id, etag, fingerprint)
             if kept is not None:
-                return json.loads(kept)
-        xml = self.get_multi([record_id], compound_records=True, format="rdfxml")
-        if not xml:
-            return None
-        return docs.bulk_update(
-            self.repository, {record_uri: record_id}, xml, {record_id: etag}
-        )[record_uri]
+                found[record_id] = json.loads(kept)
+            else:
+                missing.append(record_id)
+        if missing and build_missing:
+            xml = self.get_multi(missing, compound_records=True, format="rdfxml")
+            if xml:
+                made = docs.bulk_update(
+                    self.repository,
+                    {by_id[record_id]: record_id for record_id in missing},
+                    xml,
+                    {record_id: current[record_id] for record_id in missing},
+                )
+                for record_id in missing:
+                    if by_id[record_id] in made:
+                        found[record_id] = made[by_id[record_id]]
+        return {by_id[i]: found[i] for i in by_id if i in found}
 
     def get(self, uri, **kwargs):
         return self.get_multi([uri], **kwargs)

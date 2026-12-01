@@ -50,7 +50,14 @@ from gracia import (
 )
 from gracia.forms import Form, change_sequence, edit_address, fragment
 from gracia.graph import Graph, ParseError
-from gracia.interfaces import IRecord, IRecordType, IType, Node
+from gracia.interfaces import (
+    IIndirectContainer,
+    IRDFSource,
+    IRecord,
+    IRecordType,
+    IType,
+    Node,
+)
 from gracia.jobs.job import all_jobs
 from gracia.security import ADMINS, same_origin
 from gracia.store import PAGE_SIZE, DuplicateValue, Store, page_window
@@ -166,7 +173,7 @@ class ContentType:
         return text + " ] .\n"
 
 
-@implementer(IType)
+@implementer(IType, IIndirectContainer)
 class Type(Node):
     """A type of a repository: the node below which its records are. A type that wants
     another node subclasses this and names its slug (`slug = "person"` in `PersonType`);
@@ -407,7 +414,7 @@ def _slug_of(graph: Graph, record_uri: str) -> str | None:
     return found.value if found is not None else None
 
 
-@implementer(IRecord)
+@implementer(IRecord, IRDFSource)
 class Record(Node):
     content_type: ContentType | None = None  # what a class that declares a type says
     # who may do what with the type (`Type.__acl__`), and whether the records of the
@@ -919,6 +926,29 @@ class Record(Node):
             for path in sorted(found[0].required_paths(found[1]) - have)
         ]
 
+    def trial(self, graph: Graph, subject: str) -> Record:
+        """A record of the graph (the hooks applied to it) to try it on: nothing of
+        this one changes, no number is used up."""
+        record = type(self)(
+            self.repository,
+            self.__name__ or "0",
+            subject,
+            self.store.apply_hooks(graph),
+        )
+        record.__parent__ = self.__parent__
+        return record
+
+    def shape_errors(self) -> tuple:
+        """The shapes of the type and what the graph of this record violates of them."""
+        shapes, _node = self.type.shacl_shape()
+        errors = self.graph.validate(shapes).errors()
+        nested = "http://www.w3.org/ns/shacl#NodeConstraintComponent"
+        if any(v.constraint_component != nested for v in errors):
+            # "the content does not conform to its shape" only says that what is listed
+            # does not
+            errors = tuple(v for v in errors if v.constraint_component != nested)
+        return shapes, errors
+
     def validate(self, graph: Graph | None = None) -> list[str]:
         record = self
         if graph is not None:  # text a person edited: it is about this record, with
@@ -934,20 +964,8 @@ class Record(Node):
                 problems.append(f"{subject} has to be a gracia:Record")
             if problems:
                 return problems
-            record = type(self)(
-                self.repository,
-                self.__name__ or "0",
-                subject,
-                self.store.apply_hooks(graph),
-            )  # a trial record: nothing of this one changes, no number is used up
-            record.__parent__ = self.__parent__
-        shapes, _node = record.type.shacl_shape()
-        errors = record.graph.validate(shapes).errors()
-        nested = "http://www.w3.org/ns/shacl#NodeConstraintComponent"
-        if any(v.constraint_component != nested for v in errors):
-            # "the content does not conform to its shape" only says that what is listed
-            # does not
-            errors = tuple(v for v in errors if v.constraint_component != nested)
+            record = self.trial(graph, subject)
+        shapes, errors = record.shape_errors()
         seen, found = set(), []
         for violation in errors:
             path = (violation.path or "").rsplit("/", 1)[-1].rsplit("#", 1)[-1]
@@ -1788,11 +1806,11 @@ class TypeView(Manage):
         labels and slugs (the stylesheets are `skin/type.xslt`, or the repository's)."""
         request, context, store = self.request, self.context, self.request.store
         published = not request.has_permission("edit", context)
-        total_published = store.count_referencing_records(record_type=context.number)
+        total_published = store.count_referencing_records(record_type=context.slug)
         total_all = total_published
         if not published:
             total_all = store.count_referencing_records(
-                record_type=context.number, include_non_public=True
+                record_type=context.slug, include_non_public=True
             )
         asked = request.params.get("page")
         try:
@@ -1803,17 +1821,14 @@ class TypeView(Manage):
             )
         except ValueError:  # not a number, or a page that is not there
             raise HTTPNotFound from None
-        ids = []
+        record_uris = []
         if limit:
-            ids = store.referencing_records(
-                record_type=context.number,
+            record_uris = store.referencing_records(
+                record_type=context.slug,
                 offset=offset,
                 limit=limit,
                 include_non_public=not published,
             )
-        record_uris = []
-        for record_id in ids:
-            record_uris.append(uri.record_uri(context.slug, record_id % uri.TYPE_BASE))
         return XsltRenderer.page_values(
             request,
             heading=context.name,
@@ -1826,7 +1841,7 @@ class TypeView(Manage):
                 "total": total_published if published else total_all,
                 "size": PAGE_SIZE,
             },
-            rdfxml=store.get_multi(ids).rdfxml(without=HIDDEN),
+            rdfxml=store.get_multi(record_uris).rdfxml(without=HIDDEN),
         )
 
     @view_config(

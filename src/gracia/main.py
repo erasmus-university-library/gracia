@@ -186,10 +186,12 @@ def includeme(config: Configurator) -> None:
         templates.DeformViews.serve,
         context=templates.DeformView,
         request_method="GET",
+        accept="text/html",
         renderer=templates.DeformViewRenderer.name,
         # asked of the node the view was declared for
         permission=NO_PERMISSION_REQUIRED,
     )
+    config.include("gracia.ldp")  # the RDF views of what implements IRDFSource
     config.add_renderer(".xslt", templates.XsltRenderer)  # a stylesheet makes the view
     config.add_directive("add_gracia_job", jobs_job.add_gracia_job)
     # a request that does not say what it wants (no Accept header, or */*) gets the html

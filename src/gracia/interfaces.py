@@ -66,6 +66,28 @@ class IType(Interface):
     class_uri = Attribute("the rdf class of the resources of its records")
 
 
+class ILDPResource(Interface):
+    """Base interface for all LDP HTTP endpoints."""
+
+
+class IRDFSource(ILDPResource):
+    """LDP resource whose state is represented as an RDF graph."""
+
+
+class IBasicContainer(IRDFSource):
+    """An RDFSource that manages containment triples: it emits only ldp:contains
+    triples."""
+
+
+class IIndirectContainer(IBasicContainer):
+    """Container emitting ldp:contains (source_uri) and membership triples
+    (resource_uri)."""
+
+
+class INonRDFSource(ILDPResource):
+    """Binary/non-RDF resource with optional companion /meta RDFSource."""
+
+
 class IRecord(Interface):
     """A record of a type: its subject (`rec:<slug>:<n>`) and what is stored of it."""
 

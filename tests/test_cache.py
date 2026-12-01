@@ -207,24 +207,24 @@ class SlugsTest(CacheCase):
 
 
 class ReferencingTest(CacheCase):
-    def ids(self, *uris):
-        return [self.rid(u) for u in uris]
+    def uris(self, *uris):
+        return list(uris)
 
     def test_the_records_that_point_at_a_record_are_filtered_by_type_and_published_and_paged(
         self,
     ):
-        org = self.rid("rec:org:1")
+        org = "rec:org:1"
         got = self.store.referencing_records(org, limit=10)
         self.assertEqual(
-            sorted(got), sorted(self.ids("rec:person:1", "rec:work:2"))
+            sorted(got), sorted(self.uris("rec:person:1", "rec:work:2"))
         )  # work 1 points at person 1 only
         self.assertEqual(self.store.count_referencing_records(org), 2)
 
-        org = self.rid("rec:org:1")
-        work = dict(TYPES)["work"]
+        org = "rec:org:1"
+        work = "work"
         self.assertEqual(
             self.store.referencing_records(org, record_type=work),
-            self.ids("rec:work:2"),
+            self.uris("rec:work:2"),
         )
         self.assertEqual(self.store.count_referencing_records(org, record_type=work), 1)
         both = self.store.referencing_records(org)
@@ -233,7 +233,7 @@ class ReferencingTest(CacheCase):
         )
 
         self.put(record("rec:work:3", refs=["rec:org:1"], published=False))
-        org = self.rid("rec:org:1")
+        org = "rec:org:1"
         self.assertEqual(self.store.count_referencing_records(org), 2)
         self.assertEqual(
             self.store.count_referencing_records(org, include_non_public=True), 3
@@ -250,7 +250,7 @@ class ReferencingTest(CacheCase):
         with self.assertRaises(ValueError):
             self.store.count_referencing_records(None, 0)
 
-        work, org = self.number("work"), self.rid("rec:org:1")
+        work, org = "work", "rec:org:1"
         for call in (
             self.store.referencing_records,
             self.store.count_referencing_records,
@@ -265,21 +265,23 @@ class ReferencingTest(CacheCase):
     def test_the_records_of_a_type_are_read_by_type_and_the_deleted_ones_are_listed_by_the_time_they_went(
         self,
     ):
-        person = self.number("person")
+        person = "person"
         got = self.store.referencing_records(record_type=person)
-        self.assertEqual(sorted(got), sorted(self.ids("rec:person:1", "rec:person:2")))
+        self.assertEqual(sorted(got), sorted(self.uris("rec:person:1", "rec:person:2")))
         self.assertEqual(self.store.count_referencing_records(record_type=person), 2)
         plan = "\n".join(
             r[1]
             for r in self.store.con.execute(
                 "EXPLAIN SELECT record_id FROM etags WHERE "
-                + self.store._referencing_where(None, person, False, None)
+                + self.store._referencing_where(
+                    None, self.number("person"), False, None
+                )
             ).fetchall()
         )
         self.assertNotIn("list_contains", plan)
         self.assertIn("record_type", plan)
 
-        work = self.number("work")
+        work = "work"
 
         def counts():
             return (
@@ -295,20 +297,21 @@ class ReferencingTest(CacheCase):
         self.put(record("rec:work:1", refs=["rec:person:1"]))
         self.assertEqual(counts(), (2, 2))
 
-        work = self.number("work")
+        work = "work"
         # the records that are there, with nothing deleted
         self.assertEqual(
             sorted(
                 self.store.referencing_records(record_type=work, include_deleted=True)
             ),
-            sorted(self.ids("rec:work:1", "rec:work:2")),
+            sorted(self.uris("rec:work:1", "rec:work:2")),
         )
         self.store.delete(["rec:work:1"])
         time.sleep(0.01)
         self.store.delete(["rec:work:2"])
-        gone = self.ids("rec:work:2", "rec:work:1")  # the last one deleted first
+        gone = self.uris("rec:work:2", "rec:work:1")  # the last one deleted first
         self.assertEqual(
-            self.store.referencing_records(record_type=work, include_deleted=True), gone
+            self.store.referencing_records(record_type=work, include_deleted=True),
+            gone,
         )
         self.assertEqual(
             self.store.count_referencing_records(
@@ -328,21 +331,24 @@ class ReferencingTest(CacheCase):
         # a deleted record of another type is not of this one
         self.store.delete(["rec:person:2"])
         self.assertEqual(
-            self.store.referencing_records(record_type=work, include_deleted=True), gone
+            self.store.referencing_records(record_type=work, include_deleted=True),
+            gone,
         )
         person = self.store.referencing_records(
-            record_type=self.number("person"), include_deleted=True
+            record_type="person", include_deleted=True
         )
-        self.assertEqual(person, self.ids("rec:person:2", "rec:person:1"))
+        self.assertEqual(person, self.uris("rec:person:2", "rec:person:1"))
 
         cls = "http://ex/class/Person"
         self.put(
             record("rec:person:3", refs=[cls], stamp="2026-03-01T00:00:00.000000Z"),
             record("rec:person:4", refs=[cls], stamp="2026-05-01T00:00:00.000000Z"),
         )
-        person = self.number("person")
+        person = "person"
         # by the time modified (the one that went last, now, first)
-        every = self.ids("rec:person:2", "rec:person:4", "rec:person:3", "rec:person:1")
+        every = self.uris(
+            "rec:person:2", "rec:person:4", "rec:person:3", "rec:person:1"
+        )
         self.assertEqual(
             self.store.referencing_records(record_type=person, include_deleted=True),
             every,
@@ -355,11 +361,12 @@ class ReferencingTest(CacheCase):
         )
 
     def test_the_ids_of_deleted_records_have_no_etag(self):
-        work = self.number("work")
+        work = "work"
         self.store.delete(["rec:work:1"])
         gone = self.rid("rec:work:1")
         self.assertIn(
-            gone, self.store.referencing_records(record_type=work, include_deleted=True)
+            "rec:work:1",
+            self.store.referencing_records(record_type=work, include_deleted=True),
         )
         self.assertEqual(self.cached.etags([gone]), {gone: None})
         live = self.rid("rec:work:2")
@@ -391,17 +398,18 @@ class ReferencingTest(CacheCase):
                 {self.rid("rec:work:3"): "draft", self.rid("rec:work:4"): "final"},
                 table,
             )
-        org = self.rid("rec:org:1")
+        org = "rec:org:1"
         self.assertEqual(
             self.store.referencing_records(org, state="draft"),
-            [self.rid("rec:work:3")],
+            ["rec:work:3"],
         )
         self.assertEqual(self.store.count_referencing_records(org, state="final"), 1)
         self.assertEqual(self.store.count_referencing_records(org, state="nope"), 0)
         self.assertEqual(self.store.count_referencing_records(org), 4)  # none: all
 
     def test_a_page_and_the_total_are_kept_until_the_repository_is_written(self):
-        org = self.rid("rec:org:1")
+        org = "rec:org:1"
+        self.cached.type_numbers()  # a store reads the numbers of the types once
         asked = self.queries()
         first = self.cached.referencing_records(org)
         self.assertEqual(self.cached.referencing_records(org), first)
@@ -412,7 +420,7 @@ class ReferencingTest(CacheCase):
         self.assertEqual(self.cached.count_referencing_records(org), 2)
         self.assertEqual(self.cached.count_referencing_records(org), 2)
         self.assertEqual(asked.count("sql"), 3)
-        self.cached.count_referencing_records(org, record_type=7)  # another filter
+        self.cached.count_referencing_records(org, record_type="org")  # another filter
         self.assertEqual(asked.count("sql"), 4)
         self.cached.count_referencing_records(org, ignore_cache=True)  # not kept
         self.cached.referencing_records(org, ignore_cache=True)

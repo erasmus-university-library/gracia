@@ -511,9 +511,7 @@ class WhenTheyAreMadeTest(EtagCase):
             again
         )  # all of them again, and now pointing at a person too
         self.assertEqual(
-            self.store.count_referencing_records(
-                self.store.record_id_of("rec:person:1")
-            ),
+            self.store.count_referencing_records("rec:person:1"),
             40,
         )
         self.assert_made_again_equals_a_rebuild()
@@ -630,7 +628,7 @@ class ListingTest(EtagCase):
                     key=lambda item: (-item[1], uri.record_id(6, item[0]))
                 )  # newest created first
                 newest_first = [w for w, _ in chosen]
-                person = self.store.record_id_of("rec:person:1")
+                person = "rec:person:1"
                 self.assertEqual(
                     self.store.count_referencing_records(
                         person, include_non_public=not only_published
@@ -641,8 +639,8 @@ class ListingTest(EtagCase):
                 pages = max(1, -(-len(newest_first) // 20))
                 for page in range(1, pages + 1):
                     got = [
-                        i % uri.TYPE_BASE
-                        for i in self.store.referencing_records(
+                        int(found.rsplit(":", 1)[1])
+                        for found in self.store.referencing_records(
                             person,
                             offset=(page - 1) * 20,
                             limit=20,
