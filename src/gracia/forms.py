@@ -560,7 +560,10 @@ class TabsWidget(deform.widget.FormWidget):
 
 
 class Form(deform.Form):
-    def __init__(self, schema, tabs: str | None = None, **options):
+    def __init__(self, schema, tabs: str | None = None, actions: str = "", **options):
+        # HTML for the row of buttons, to the right of them (what else can be done with
+        # what the form shows)
+        self.actions = actions
         options.setdefault("css_class", "deform form-horizontal")
         options.setdefault("renderer", RENDERER)
         # the browser puts back what was typed in a form when a page is reloaded: for

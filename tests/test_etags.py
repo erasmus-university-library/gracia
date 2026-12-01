@@ -282,7 +282,7 @@ class EtagTest(EtagCase):
         self,
     ):
         first = self.etag("rec:work:1")
-        self.store.delete(["rec:person:1"])
+        self.store.delete(["rec:person:1"], check_references=False)
         self.assertIsNone(self.etag("rec:person:1"))
         self.assertNotEqual(self.etag("rec:work:1"), first)
         self.assertEqual(self.store.page_uris("rec:work:1"), ["rec:work:1"])
@@ -331,7 +331,7 @@ class TimeOnlyGoesUpTest(EtagCase):
     ):
         before = self.last("rec:work:1")
         untouched = (self.etag("rec:work:2"), self.last("rec:work:2"))
-        self.store.delete(["rec:org:1"])
+        self.store.delete(["rec:org:1"], check_references=False)
         self.assertEqual((self.etag("rec:work:2"), self.last("rec:work:2")), untouched)
         self.assertEqual(
             self.store.page_uris("rec:work:1"), ["rec:person:1", "rec:work:1"]
@@ -339,7 +339,7 @@ class TimeOnlyGoesUpTest(EtagCase):
         self.assertGreater(self.last("rec:work:1"), before)
         self.assert_made_again_equals_a_rebuild()
 
-        self.store.delete(["rec:org:1"])
+        self.store.delete(["rec:org:1"], check_references=False)
         kept = self.last("rec:work:1")
         self.store.rebuild_etags()
         self.assertEqual(self.last("rec:work:1"), kept)
@@ -675,7 +675,7 @@ class OracleTest(EtagCase):
             )
             if action < 0.15 and alive:
                 gone = rng.choice(sorted(alive))
-                self.store.delete([gone])
+                self.store.delete([gone], check_references=False)
                 alive.discard(gone)
             else:
                 clock += 1
@@ -883,7 +883,7 @@ class DeltaTest(EtagCase):
         self.assert_made_again_equals_a_rebuild()
 
         self.walked.clear()
-        self.store.delete(["rec:org:1"])
+        self.store.delete(["rec:org:1"], check_references=False)
         self.assertEqual(self.walked, [1 + 1 + 7])
         self.assertEqual(
             self.store.page_uris("rec:work:1"), ["rec:person:1", "rec:work:1"]

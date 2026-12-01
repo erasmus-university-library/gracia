@@ -29,7 +29,13 @@ from gracia.api import document as api_document
 from gracia.extensions import Extension, ExtensionError, settings_form
 from gracia.forms import Form, edit_address, fragment
 from gracia.graph import Graph
-from gracia.interfaces import IExtension, IRepository, Node, traversable
+from gracia.interfaces import (
+    IBasicContainer,
+    IExtension,
+    IRepository,
+    Node,
+    traversable,
+)
 from gracia.jobs.job import all_jobs
 from gracia.security import ADMINS
 from gracia.store import new_store
@@ -76,7 +82,7 @@ SHOWN = 10  # what a typeahead shows
 log = logging.getLogger(__name__)
 
 
-@implementer(IRepository)
+@implementer(IRepository, IBasicContainer)
 class Repository:
     def __init__(self, registry, repo_id: str, parent):
         self.registry = registry

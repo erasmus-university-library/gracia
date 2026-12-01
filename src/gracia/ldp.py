@@ -15,6 +15,7 @@ What is here so far: the RDF renderer (`rdf`), the etag and the preconditions
 containers, non-RDF sources."""
 
 import hashlib
+import json
 from urllib.parse import quote
 
 import pyoxigraph as ox
@@ -35,8 +36,13 @@ from zope.interface import providedBy
 
 from gracia import uri
 from gracia.graph import Graph, ParseError
-from gracia.interfaces import IBasicContainer, IIndirectContainer, IRDFSource
-from gracia.store import page_window
+from gracia.interfaces import (
+    IBasicContainer,
+    IIndirectContainer,
+    IRDFSource,
+    IRepository,
+)
+from gracia.store import ReferencedError, page_window
 from gracia.types.type import HIDDEN, RecordDeleted, record_class
 
 # what can be asked for, in the order that wins when the request does not care: the
@@ -54,6 +60,9 @@ SCHEMA = "https://schema.org/"
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
 MAIN_ENTITY = ox.NamedNode(SCHEMA + "mainEntity")
 LDP = "http://www.w3.org/ns/ldp#"
+GRACIA = "https://gracia.pub/ns/"
+PROBLEM_JSON = "application/problem+json"
+REPORT_REFERRERS = 100  # the records that point at a record that the report names
 SH = "http://www.w3.org/ns/shacl#"
 RDF_NIL = "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"
 XSD_BOOLEAN = "http://www.w3.org/2001/XMLSchema#boolean"
@@ -296,6 +305,82 @@ def record_etag_of(record_uri: str, graph: Graph) -> str | None:
     return record_etag(record_uri, modified.value)
 
 
+def compact(iri: str, prefixes: dict[str, str]) -> str:
+    """`schema:author` for a uri that a prefix is for, else `<uri>`."""
+    for prefix, namespace in sorted(prefixes.items(), key=lambda p: -len(p[1])):
+        if namespace and iri.startswith(namespace):
+            return f"{prefix}:{iri[len(namespace) :]}"
+    return f"<{iri}>"
+
+
+def pointing_property(graph: Graph, targets: set) -> str | None:
+    """The property by which a record points at one of the targets: the predicate of
+    the triple that has it, or, when it is an item of a list, of the list."""
+    cells = {}
+    for quad in graph:
+        cells.setdefault(quad.object, []).append(quad)
+    todo = [quad for target in targets for quad in cells.get(target, [])]
+    seen = set()
+    while todo:
+        quad = todo.pop()
+        if quad.predicate.value not in (uri.RDF_NS.first, uri.RDF_NS.rest):
+            return quad.predicate.value
+        if quad.subject not in seen:  # up the list to the cell that the property has
+            seen.add(quad.subject)
+            todo += cells.get(quad.subject, [])
+    return None
+
+
+def reference_report(
+    source: str, groups: list[tuple[str | None, list[str], str]]
+) -> Graph:
+    """The refusal to delete as a sh:ValidationReport: a result for each property by
+    which records point at the source, with the records (`sh:value`)."""
+    home = ox.DefaultGraph()
+    report = ox.BlankNode()
+    rdf_type = ox.NamedNode(uri.RDF_TYPE)
+    focus = ox.NamedNode(source)
+    quads = [
+        ox.Quad(report, rdf_type, ox.NamedNode(SH + "ValidationReport"), home),
+        ox.Quad(
+            report,
+            ox.NamedNode(SH + "conforms"),
+            ox.Literal("false", datatype=ox.NamedNode(XSD_BOOLEAN)),
+            home,
+        ),
+    ]
+    for predicate, pointing, message in groups:
+        result = ox.BlankNode()
+        quads.append(ox.Quad(report, ox.NamedNode(SH + "result"), result, home))
+        quads.append(
+            ox.Quad(result, rdf_type, ox.NamedNode(SH + "ValidationResult"), home)
+        )
+        quads.append(
+            ox.Quad(
+                result,
+                ox.NamedNode(SH + "resultSeverity"),
+                ox.NamedNode(SH + "Violation"),
+                home,
+            )
+        )
+        quads.append(ox.Quad(result, ox.NamedNode(SH + "focusNode"), focus, home))
+        if predicate is not None:
+            path = ox.NamedNode(predicate)
+            quads.append(ox.Quad(result, ox.NamedNode(SH + "resultPath"), path, home))
+        for record in pointing:
+            value = ox.NamedNode(record)
+            quads.append(ox.Quad(result, ox.NamedNode(SH + "value"), value, home))
+        component = ox.NamedNode(GRACIA + "ReferentialIntegrityConstraint")
+        quads.append(
+            ox.Quad(
+                result, ox.NamedNode(SH + "sourceConstraintComponent"), component, home
+            )
+        )
+        text = ox.Literal(message, language="en")
+        quads.append(ox.Quad(result, ox.NamedNode(SH + "resultMessage"), text, home))
+    return Graph(ox.Dataset(quads))
+
+
 class RDFSourceView:
     """GET and HEAD of an RDFSource. The views are for the interface, so that what
     implements it has them; one that needs another answer registers a view for its
@@ -457,11 +542,104 @@ class RDFSourceView:
         self.add_links(response)
         return response
 
+    def referrers(self, pointing: list[str]) -> list[tuple[str, str, str | None]]:
+        """Where the records are that point at this one: for each its address, its uri
+        and the property by which it points (None: it is not told). At most
+        `REPORT_REFERRERS` are looked at."""
+        request, record = self.request, self.context
+        targets = {ox.NamedNode(record.uri)}
+        resource_uri = record.graph.value(record.uri, uri.RESOURCE_URI)
+        if resource_uri is not None:
+            targets.add(resource_uri)
+        found = []
+        for record_uri in pointing[:REPORT_REFERRERS]:
+            parsed = uri.parse_record_uri(record_uri)
+            if parsed is None or parsed[0] not in record.repository.types:
+                continue
+            stored = request.store.get(record_uri)
+            slug = stored.value(record_uri, uri.SLUG)
+            name = slug.value if slug is not None else str(parsed[1])
+            address = request.resource_url(record.repository.types[parsed[0]])
+            found.append(
+                (
+                    address + quote(name, safe="") + "/",
+                    record_uri,
+                    pointing_property(stored, targets),
+                )
+            )
+        return found
+
+    def conflict(self, error: ReferencedError):
+        """409 when records point at this one: a sh:ValidationReport (the same as the
+        other refusals) or, for a client that asks for JSON, RFC 9457 problem details.
+        What points at it is named by its address."""
+        request, record = self.request, self.context
+        source = self.source_uri()
+        pointing = error.references.get(record.uri, [])
+        prefixes = {"sh": SH, "schema": SCHEMA, "ldp": LDP, "gracia": GRACIA}
+        prefixes.update(record.repository.prefix_map())
+        by_property: dict[str | None, list[str]] = {}
+        addresses = []
+        for address, _record_uri, predicate in self.referrers(pointing):
+            by_property.setdefault(predicate, []).append(address)
+            addresses.append(address)
+        groups = []
+        for predicate, found in by_property.items():
+            via = "" if predicate is None else f" via {compact(predicate, prefixes)}"
+            more = "+" if len(pointing) > len(addresses) else ""
+            message = (
+                f"Cannot delete <{source}>: still referenced{via} by "
+                f"{len(found)}{more} resource{'s' if len(found) != 1 else ''}."
+            )
+            groups.append((predicate, found, message))
+        response = request.response
+        response.status = 409
+        offers = [*SUPPORTED_RDF_TYPES, PROBLEM_JSON, "application/json"]
+        acceptable = request.accept.acceptable_offers(offers)
+        chosen = acceptable[0][0] if acceptable else SUPPORTED_RDF_TYPES[0]
+        if chosen in (PROBLEM_JSON, "application/json"):
+            response.content_type = chosen
+            response.charset = "utf-8"
+            response.text = json.dumps(
+                {
+                    "type": f"{GRACIA}problems/referenced",
+                    "title": "The resource is still referenced",
+                    "status": 409,
+                    "detail": f"Cannot delete <{source}>: still referenced by "
+                    f"{len(pointing):,} resources.",
+                    "instance": source,
+                    "referencedBy": addresses,
+                },
+                indent=2,
+            )
+        else:
+            response.content_type = chosen
+            response.charset = "utf-8"
+            response.text = reference_report(source, groups).serialize(
+                FORMATS[chosen], prefixes
+            )
+        self.add_links(response)
+        return response
+
     @view_config(context=IRDFSource, request_method="DELETE")
     def delete(self):
-        if not self.request.has_permission("delete", self.context):
+        """Delete the record: 204, or 409 when other records point at it (they have to
+        be deleted first: one request deletes one record). The precondition is
+        `If-Match`."""
+        request, record = self.request, self.context
+        if record.uri is None:
+            raise HTTPNotFound()
+        if not request.has_permission("delete", record):
             raise HTTPForbidden()
-        raise NotImplementedError("DELETE of an RDFSource is not implemented yet")
+        self.change()
+        try:
+            request.store.delete([record.uri])
+        except ReferencedError as error:
+            return self.conflict(error)
+        response = request.response
+        response.status = 204
+        response.content_type = None
+        return response
 
     @view_config(context=IRDFSource, name="shacl", request_method="OPTIONS")
     def options_shacl(self):
@@ -811,6 +989,94 @@ class ContainerView(RDFSourceView):
     @view_config(context=IBasicContainer, request_method=("PUT", "PATCH", "DELETE"))
     def not_allowed(self):
         raise HTTPMethodNotAllowed(headers={"Allow": ", ".join(self.allowed())})
+
+
+class RepositoryContainerView(RDFSourceView):
+    """The views of a repository, a BasicContainer of its types. They are registered for
+    `IRepository`, which comes before the interfaces the other views are for (a
+    repository has no record, no shapes and cannot be written)."""
+
+    def allowed(self) -> list[str]:
+        return ["GET", "HEAD", "OPTIONS"]
+
+    def add_links(self, response) -> None:
+        response.headers.add("Link", f'<{LDP}BasicContainer>; rel="type"')
+
+    def members(self) -> list[str]:
+        """The addresses of the types that this person may see, by slug."""
+        found = []
+        for slug in sorted(self.context.types):
+            node = self.context.types[slug]
+            if self.request.has_permission("view", node):
+                found.append(self.request.resource_url(node))
+        return found
+
+    def container_graph(self, members: list[str]) -> Graph:
+        home = ox.DefaultGraph()
+        source = ox.NamedNode(self.source_uri())
+        rdf_type = ox.NamedNode(uri.RDF_TYPE)
+        quads = [
+            ox.Quad(source, rdf_type, ox.NamedNode(LDP + "BasicContainer"), home),
+            ox.Quad(source, rdf_type, ox.NamedNode(LDP + "Container"), home),
+            ox.Quad(
+                source,
+                ox.NamedNode(uri.LABEL),
+                ox.Literal(self.context.__name__),
+                home,
+            ),
+        ]
+        contains = ox.NamedNode(LDP + "contains")
+        for member in members:
+            quads.append(ox.Quad(source, contains, ox.NamedNode(member), home))
+        return Graph(ox.Dataset(quads))
+
+    def read(self):
+        request = self.request
+        negotiate(request)  # before any work is done
+        members = self.members()
+        etag = make_etag(
+            "repository", self.source_uri(), self.context.__name__, *members
+        )
+        response = request.response
+        response.cache_control = "private, no-cache"
+        response.etag = etag
+        response.headers["Allow"] = ", ".join(self.allowed())
+        self.add_links(response)
+        if etag in request.if_none_match:
+            raise HTTPNotModified(headers={"ETag": response.headers["ETag"]})
+        return self.container_graph(members)
+
+    # a view for each type, and the 406 (see `RDFSourceView.read`)
+    for media_type in SUPPORTED_RDF_TYPES:
+        read = view_config(
+            context=IRepository,
+            request_method=SAFE_METHODS,
+            accept=media_type,
+            renderer="rdf",
+        )(read)
+    read = view_config(
+        context=IRepository, request_method=SAFE_METHODS, renderer="rdf"
+    )(read)
+
+    @view_config(context=IRepository, request_method="OPTIONS")
+    def options(self):
+        response = self.request.response
+        response.status = 204
+        response.content_type = None
+        response.headers["Allow"] = ", ".join(self.allowed())
+        self.add_links(response)
+        return response
+
+    @view_config(context=IRepository, request_method=("POST", "PUT", "PATCH", "DELETE"))
+    def not_allowed(self):
+        raise HTTPMethodNotAllowed(headers={"Allow": ", ".join(self.allowed())})
+
+    # it is not a record: there are no shapes of it
+    @view_config(
+        context=IRepository, name="shacl", request_method=(*SAFE_METHODS, "OPTIONS")
+    )
+    def no_shacl(self):
+        raise HTTPNotFound()
 
 
 def includeme(config):

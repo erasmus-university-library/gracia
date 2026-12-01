@@ -145,9 +145,9 @@ class RepositoryEndpointsTest(WebCase):
 
         # only get is served
         self.application.create_repository("test_repo")
-        self.assertEqual(
-            self.client().post("/test_repo/", expect_errors=True).status_int, 404
-        )
+        got = self.client().post("/test_repo/", expect_errors=True)
+        self.assertEqual(got.status_int, 405)  # it is there, a container of its types
+        self.assertEqual(got.headers["Allow"], "GET, HEAD, OPTIONS")
 
 
 class RepositoryApiTest(WebCase):

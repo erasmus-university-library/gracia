@@ -74,7 +74,7 @@
       </div>
     </div>
 
-    <div class="mb-3 deform-form-buttons">
+    <div class="mb-3 deform-form-buttons d-flex align-items-center gap-2">
       <tal:loop tal:repeat="button buttons">
         <button id="${formid+button.name}" name="${button.name}" type="${button.type}"
                 class="btn ${button.css_class or ('btn-primary' if repeat.button.start else 'btn-secondary')}"
@@ -83,6 +83,9 @@
         <a id="${formid+button.name}" class="btn ${button.css_class or 'btn-secondary'}"
            href="${button.value}" tal:condition="button.type == 'link'">${button.title}</a>
       </tal:loop>
+      <!--! what else can be done with the record, to the right (see RecordView.actions) -->
+      <div class="ms-auto d-flex gap-2" tal:condition="field.actions"
+           tal:content="structure field.actions"></div>
     </div>
 
   </fieldset>

@@ -94,6 +94,9 @@ editor_js = (
 # the history of a record: a version is shown in a dialog with the editor, and what it
 # changed
 history_js = Resource(library, "scripts/history.js", depends=[editor_js])
+references_js = Resource(  # the references of a record in a dialog, and its Delete
+    library, "scripts/references.js", depends=[bootstrap_js]
+)
 
 # what every page has: the styles of the site and Bootstrap's scripts (modals,
 # dropdowns)

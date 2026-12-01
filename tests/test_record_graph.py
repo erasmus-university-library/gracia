@@ -128,7 +128,7 @@ class RecordGraphTest(EtagCase):
             self.subjects(self.graphs()["rec:work:1"]),
             {"rec:work:1", "rec:person:1", "rec:org:1", "rec:person:2"},
         )
-        self.store.delete(["rec:org:1"])
+        self.store.delete(["rec:org:1"], check_references=False)
         self.assertEqual(
             self.subjects(self.graphs()["rec:work:1"]),
             {"rec:work:1", "rec:person:1", "rec:person:2"},

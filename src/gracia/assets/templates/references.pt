@@ -1,0 +1,23 @@
+<!-- The references of a record: the records that point at it, a page at a time, each a link to the
+     record, and the other pages. In the dialog of the form (`embed`) the links open in the whole
+     window, not in the frame (see RecordView.references_view). -->
+<div>
+  <p class="text-muted" id="references-summary">${total} ${'record points' if total == 1 else 'records point'} at ${title}</p>
+  <div class="text-muted" tal:condition="not records">No record that you may see points at it.</div>
+  <div class="list-group mb-3">
+    <a class="list-group-item list-group-item-action d-flex justify-content-between"
+       href="${record['url']}" target="${'_top' if embed else '_self'}" tal:repeat="record records">
+      <span>${record['label']}</span>
+      <small class="text-muted">${record['type']}</small>
+    </a>
+  </div>
+  <div class="d-flex justify-content-between align-items-center" tal:condition="pages > 1">
+    <span class="text-muted small">Page ${page} of ${pages}</span>
+    <span class="btn-group">
+      <a class="btn btn-outline-secondary btn-sm" href="${previous}" tal:condition="previous">Previous</a>
+      <span class="btn btn-outline-secondary btn-sm disabled" tal:condition="not previous">Previous</span>
+      <a class="btn btn-outline-secondary btn-sm" href="${next_page}" tal:condition="next_page">Next</a>
+      <span class="btn btn-outline-secondary btn-sm disabled" tal:condition="not next_page">Next</span>
+    </span>
+  </div>
+</div>

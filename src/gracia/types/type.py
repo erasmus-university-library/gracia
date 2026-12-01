@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from html import escape
 from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import quote
 
 import colander
 import deform
@@ -72,6 +73,11 @@ MANAGE_TEMPLATE = "gracia:assets/xslt/skin/manage.xslt"
 TYPE_TEMPLATE = "gracia:assets/xslt/skin/type.xslt"
 FORM_TEMPLATE = "gracia:assets/xslt/skin/form.xslt"
 HISTORY_TEMPLATE = "gracia:assets/xslt/skin/history.xslt"
+REFERENCES_TEMPLATE = "gracia:assets/xslt/skin/references.xslt"
+REFERENCES_FRAGMENT = "gracia:assets/templates/references.pt"
+REFERENCES_PAGE = (
+    20  # the records that point at a record that its dialog lists at a time
+)
 MAX_DEPTH = 10  # how far out from the record the records of a page are looked for
 SHAPES = {"sh": "http://www.w3.org/ns/shacl#", "dash": "http://datashapes.org/dash#"}
 SHOWN = "%Y-%m-%d %H:%M:%S UTC"  # a time of the history
@@ -1435,7 +1441,12 @@ class RecordView:
 
     def form_page(self):
         request, record = self.request, self.record
-        form = Form(record.edit_schema(request), tabs="Record", buttons=("save",))
+        form = Form(
+            record.edit_schema(request),
+            tabs="Record",
+            buttons=("save",),
+            actions=self.actions(),
+        )
         errors: list[str] = []
         if "save" in request.POST:
             try:
@@ -1469,6 +1480,143 @@ class RecordView:
             saved="saved" in request.GET,
             widgets=form,
             toggle=toggle,
+        )
+
+    def actions(self) -> str:
+        """The buttons to the right of Save, for a record that is there: Delete (who may
+        delete; it waits until nothing points at the record) and, when records point
+        at it, References with how many, which opens them in a dialog. A form in a
+        dialog of another page has none."""
+        request, record = self.request, self.record
+        if self.new or request.params.get("embed") == "1":
+            return ""
+        count = request.store.count_referencing_records(
+            record.uri, include_non_public=True
+        )
+        buttons = []
+        if request.has_permission("delete", record):
+            address = escape(request.resource_url(record))
+            after = escape(request.resource_url(self.res_type))
+            name = escape(record.title)
+            gone = "Delete the records that point at it first" if count else "Delete"
+            buttons.append(
+                '<button type="button" class="btn btn-outline-danger" '
+                'id="record-delete" '
+                f'data-delete-url="{address}" data-delete-after="{after}" '
+                f'data-delete-name="{name}" title="{escape(gone)}"'
+                f"{' disabled' if count else ''}>"
+                '<i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>'
+            )
+        if count:
+            listing = escape(request.resource_url(record, "references"))
+            buttons.append(
+                '<button type="button" class="btn btn-outline-secondary" '
+                f'id="record-references" data-references-url="{listing}" '
+                f'data-references-total="{count}">References ({count})</button>'
+            )
+        if buttons:
+            static.references_js.need()
+        return "".join(buttons)
+
+    def references_page_of(self) -> dict:
+        """The records that point at this one, a page of `REFERENCES_PAGE` at a time
+        (`?page=`, from 1): how many there are in all and for each its label, its type
+        and its address. The records of a type that may not be seen are left out."""
+        request, record, store = self.request, self.record, self.request.store
+        total = store.count_referencing_records(record.uri, include_non_public=True)
+        asked = request.params.get("page", "1")
+        try:
+            number = int(asked)
+        except ValueError:
+            raise HTTPBadRequest("a page is a number") from None
+        if number < 1:
+            raise HTTPBadRequest("the first page is 1")
+        try:
+            page, pages, offset, _limit = page_window(total, number, REFERENCES_PAGE)
+        except ValueError:
+            raise HTTPNotFound from None
+        found = store.referencing_records(
+            record.uri, offset=offset, limit=REFERENCES_PAGE, include_non_public=True
+        )
+        stored = store.get_multi(found) if found else Graph()
+        types = record.repository.types
+        listed = []
+        for record_uri in found:
+            parsed = uri.parse_record_uri(record_uri)
+            if parsed is None or parsed[0] not in types:
+                continue
+            res_type = types[parsed[0]]
+            if not request.has_permission("view", res_type):
+                continue
+            label = stored.value(record_uri, uri.LABEL)
+            slug = stored.value(record_uri, uri.SLUG)
+            name = slug.value if slug is not None else str(parsed[1])
+            listed.append(
+                {
+                    "label": label.value if label is not None else name,
+                    "type": res_type.name,
+                    "url": request.resource_url(res_type) + quote(name, safe="") + "/",
+                }
+            )
+        return {
+            "total": total,
+            "page": page,
+            "pages": pages,
+            "size": REFERENCES_PAGE,
+            "records": listed,
+        }
+
+    @view_config(
+        context=IRecord,
+        name="references",
+        permission="edit",
+        request_method="GET",
+        accept="application/json",
+        renderer="json",
+    )
+    def references(self) -> dict:
+        """The references as JSON."""
+        return self.references_page_of()
+
+    @view_config(
+        context=IRecord,
+        name="references",
+        permission="edit",
+        request_method="GET",
+        accept="text/html",
+    )
+    def references_view(self):
+        """The page of the references of a record: a list with a link to each record
+        and to the other pages. With `?embed=1` it is the page without the page around
+        it, for the dialog of the form (an iframe): its links open in the whole
+        window."""
+        request, record = self.request, self.record
+        found = self.references_page_of()
+        query = {}
+        if request.params.get("embed") == "1":
+            query["embed"] = "1"
+        previous = next_page = ""
+        if found["page"] > 1:
+            query["page"] = str(found["page"] - 1)
+            previous = request.resource_url(record, "references", query=query)
+        if found["page"] < found["pages"]:
+            query["page"] = str(found["page"] + 1)
+            next_page = request.resource_url(record, "references", query=query)
+        body = fragment(
+            request,
+            REFERENCES_FRAGMENT,
+            title=record.title,
+            embed=request.params.get("embed") == "1",
+            previous=previous,
+            next_page=next_page,
+            **found,
+        )
+        return XsltRenderer.render_page(
+            request,
+            REFERENCES_TEMPLATE,
+            fragments={"body": body},
+            heading="References",
+            subtitle=record.title,
         )
 
     def commit_form(self, data: dict) -> None:

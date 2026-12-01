@@ -333,10 +333,6 @@ class PutTest(PagesCase):
         self.assertNotIn("DELETE", got.headers["Allow"])  # nobody is given it yet
         self.assertIn("PUT", got.headers["Allow"])  # the editor may edit
 
-    def test_delete_is_not_implemented(self):
-        with self.assertRaises(NotImplementedError):
-            self.client().delete(PATH, headers=self.admin, expect_errors=True)
-
 
 TYPE_PATH = "/test_repo/person"
 LDP = ldp.LDP
@@ -619,3 +615,199 @@ class ContainerTest(PagesCase):
             expect_errors=True,
         )
         self.assertIn(anonymous.status_int, (401, 403))
+
+
+REPO_PATH = "/test_repo/"
+
+
+class RepositoryContainerTest(PagesCase):
+    def get(self, accept="text/turtle", headers=None, auth=True, path=REPO_PATH):
+        sent = {"Accept": accept, **(headers or {})}
+        if auth:
+            sent.update(self.admin)
+        return self.client().get(path, headers=sent, expect_errors=True)
+
+    def parsed(self, got):
+        found = {}
+        for q in ox.parse(got.body, format=ox.RdfFormat.TURTLE):
+            found.setdefault(q.predicate.value, []).append(q.object.value)
+        return found
+
+    def test_a_repository_is_a_basic_container_of_its_types(self):
+        got = self.get()
+        self.assertEqual(got.status_int, 200, got.text)
+        self.assertEqual(got.content_type, "text/turtle")
+        found = self.parsed(got)
+        source = "http://localhost/test_repo/"
+        types = found[ldp.uri.RDF_TYPE]
+        self.assertEqual(set(types), {LDP + "BasicContainer", LDP + "Container"})
+        self.assertEqual(found[uri.LABEL], ["test_repo"])
+        contains = found[LDP + "contains"]
+        self.assertIn(source + "person/", contains)
+        self.assertIn(source + "type/", contains)
+        self.assertEqual(contains, sorted(contains))  # by slug
+        self.assertEqual(got.headers["Allow"], "GET, HEAD, OPTIONS")
+        self.assertNotIn("Accept-Post", got.headers)
+        self.assertEqual(
+            got.headers.getall("Link"), [f'<{LDP}BasicContainer>; rel="type"']
+        )
+        self.assertIn("Authorization", got.headers["Vary"])
+
+    def test_it_is_negotiated_has_an_etag_and_the_page_for_a_browser_stays(self):
+        self.assertEqual(self.get(accept="image/png").status_int, 406)
+        for accept in ("application/ld+json", "application/n-triples"):
+            self.assertEqual(self.get(accept=accept).content_type, accept)
+        etag = self.get().headers["ETag"]
+        self.assertEqual(self.get(headers={"If-None-Match": etag}).status_int, 304)
+        self.assertEqual(self.get(accept="text/html").content_type, "text/html")
+        self.assertEqual(
+            self.get(accept="application/json").content_type, "application/json"
+        )
+
+    def test_a_person_sees_the_types_that_they_may_see(self):
+        every = set(self.parsed(self.get())[LDP + "contains"])
+        some = set(self.parsed(self.get(auth=False))[LDP + "contains"])
+        self.assertIn("http://localhost/test_repo/user/", every)
+        self.assertNotIn("http://localhost/test_repo/user/", some)  # a private type
+        self.assertIn("http://localhost/test_repo/person/", some)
+        self.assertNotEqual(
+            self.get().headers["ETag"], self.get(auth=False).headers["ETag"]
+        )
+
+    def test_a_repository_cannot_be_written_and_has_no_shapes(self):
+        client = self.client()
+        for method in ("post", "put", "delete"):
+            got = getattr(client, method)(
+                REPO_PATH, headers=self.admin, expect_errors=True
+            )
+            self.assertEqual(got.status_int, 405, method)
+            self.assertEqual(got.headers["Allow"], "GET, HEAD, OPTIONS")
+        got = client.options(REPO_PATH, headers=self.admin)
+        self.assertEqual(got.status_int, 204)
+        self.assertEqual(got.headers["Allow"], "GET, HEAD, OPTIONS")
+        self.assertEqual(self.get(path=REPO_PATH + "shacl").status_int, 404)
+
+
+FOAF_KNOWS = "http://xmlns.com/foaf/0.1/knows"
+
+
+class DeleteTest(PagesCase):
+    def setUp(self):
+        super().setUp()
+        # 5 points at 6 (foaf:knows): 6 cannot go before 5
+        self.add(person(5, extra=" ; foaf:knows <ark:/99999/ir/person/6>") + person(6))
+
+    def delete(self, path, accept="text/turtle", headers=None, auth=True):
+        sent = {"Accept": accept, **(headers or {})}
+        if auth:
+            sent.update(self.admin)
+        return self.client().delete(path, headers=sent, expect_errors=True)
+
+    def test_a_record_that_others_point_at_is_a_409_with_a_report_that_names_them(self):
+        got = self.delete("/test_repo/person/6")
+        self.assertEqual(got.status_int, 409, got.text)
+        self.assertEqual(got.content_type, "text/turtle")
+        found = {}
+        for q in ox.parse(got.body, format=ox.RdfFormat.TURTLE):
+            found.setdefault(q.predicate.value, []).append(q.object.value)
+        gone, pointing = (
+            "http://localhost/test_repo/person/6/",
+            "http://localhost/test_repo/person/5/",
+        )
+        self.assertEqual(found[ldp.SH + "conforms"], ["false"])
+        self.assertEqual(found[ldp.SH + "focusNode"], [gone])
+        self.assertEqual(found[ldp.SH + "resultPath"], [FOAF_KNOWS])
+        self.assertEqual(found[ldp.SH + "value"], [pointing])
+        self.assertEqual(found[ldp.SH + "resultSeverity"], [ldp.SH + "Violation"])
+        self.assertEqual(
+            found[ldp.SH + "sourceConstraintComponent"],
+            ["https://gracia.pub/ns/ReferentialIntegrityConstraint"],
+        )
+        self.assertEqual(
+            found[ldp.SH + "resultMessage"],
+            [f"Cannot delete <{gone}>: still referenced via foaf:knows by 1 resource."],
+        )
+        links = got.headers.getall("Link")
+        self.assertIn(
+            f'<{gone}shacl>; rel="http://www.w3.org/ns/ldp#constrainedBy"', links
+        )
+        self.assertIn("Accept", got.headers["Vary"])
+        self.assertNotIn("rec:person", got.text)
+        self.assertEqual(self.get_status("/test_repo/person/6"), 200)  # still there
+
+    def get_status(self, path):
+        return (
+            self.client().get(path, headers=self.admin, expect_errors=True).status_int
+        )
+
+    def test_a_client_that_asks_for_json_gets_problem_details(self):
+        for accept in ("application/problem+json", "application/json"):
+            got = self.delete("/test_repo/person/6", accept=accept)
+            self.assertEqual(got.status_int, 409)
+            self.assertEqual(got.content_type, accept)
+            body = json.loads(got.text)
+            self.assertEqual(body["status"], 409)
+            self.assertEqual(body["instance"], "http://localhost/test_repo/person/6/")
+            self.assertEqual(
+                body["referencedBy"], ["http://localhost/test_repo/person/5/"]
+            )
+            self.assertIn("still referenced", body["detail"])
+        got = self.delete("/test_repo/person/6", accept="application/ld+json")
+        self.assertEqual(got.content_type, "application/ld+json")
+        got = self.delete("/test_repo/person/6", accept="image/png")  # an error is told
+        self.assertEqual(got.status_int, 409)
+        self.assertEqual(got.content_type, "text/turtle")
+
+    def test_the_one_that_points_goes_first_and_then_the_other_can(self):
+        self.assertEqual(self.delete("/test_repo/person/5").status_int, 204)
+        self.assertEqual(self.get_status("/test_repo/person/5"), 410)  # gone
+        got = self.delete("/test_repo/person/6")
+        self.assertEqual(got.status_int, 204, got.text)
+        self.assertEqual(got.body, b"")
+        self.assertEqual(self.get_status("/test_repo/person/6"), 410)
+        members = self.client().get(
+            "/test_repo/person", headers={**self.admin, "Accept": "text/turtle"}
+        )
+        self.assertNotIn("/person/5/", members.text)
+        self.assertNotIn("/person/6/", members.text)
+
+    def test_it_asks_for_the_right_to_delete_and_the_etag_when_there_is_one(self):
+        editor = self.client().delete(
+            "/test_repo/person/5", headers=self.editor, expect_errors=True
+        )
+        self.assertEqual(editor.status_int, 403)  # an editor edits
+        anonymous = self.delete("/test_repo/person/5", auth=False)
+        self.assertIn(anonymous.status_int, (401, 403))
+        stale = self.delete("/test_repo/person/5", headers={"If-Match": '"nope"'})
+        self.assertEqual(stale.status_int, 412)
+        self.assertEqual(self.get_status("/test_repo/person/5"), 200)  # none went
+        etag = (
+            self.client()
+            .get("/test_repo/person/5", headers={**self.admin, "Accept": "text/turtle"})
+            .headers["ETag"]
+        )
+        self.assertEqual(
+            self.delete("/test_repo/person/5", headers={"If-Match": etag}).status_int,
+            204,
+        )
+        self.assertEqual(self.delete("/test_repo/person/99").status_int, 404)
+
+    def test_the_message_counts_who_points_and_by_which_property(self):
+        self.add(
+            "".join(
+                person(n, extra=" ; foaf:knows <ark:/99999/ir/person/6>")
+                for n in (7, 8)
+            )
+        )
+        got = self.delete("/test_repo/person/6")
+        text = got.text
+        self.assertIn("by 3 resources", text)
+        values = [
+            q.object.value
+            for q in ox.parse(got.body, format=ox.RdfFormat.TURTLE)
+            if q.predicate.value == ldp.SH + "value"
+        ]
+        self.assertEqual(
+            sorted(values),
+            [f"http://localhost/test_repo/person/{n}/" for n in (5, 7, 8)],
+        )

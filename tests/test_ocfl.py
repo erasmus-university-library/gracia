@@ -254,7 +254,7 @@ class OcflWorkerTest(QueueCase):
         assert not (extracted / "v3").exists()  # v1, and v2 for the new stamp
 
         # a delete takes it out of the head
-        self.store.delete(["rec:org:1"])
+        self.store.delete(["rec:org:1"], check_references=False)
         worker.process_batch("main")
         assert store.current_sha512("rec:org:1", METADATA_PATH) is None
         assert store.current_sha512("rec:org:2", METADATA_PATH) is not None

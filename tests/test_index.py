@@ -93,7 +93,7 @@ class DependenciesTest(IndexCase):
             self.assertIn("rec:person:3", store.dependencies("rec:person:1", 2))
 
         with self.store() as store:
-            store.delete(["rec:person:3"])
+            store.delete(["rec:person:3"], check_references=False)
             self.assertNotIn("rec:person:3", store.dependencies("rec:person:1"))
             self.assertEqual(store.dependencies("rec:person:99"), {})
 

@@ -91,6 +91,9 @@ ETAGS_DELTA_ABOVE = 200
 # first,
 # with no ORDER BY
 ETAGS_ORDER = "ORDER BY record_type, sort_key DESC, record_id"
+REFERENCE_LIMIT = 1000  # the records that point at a deleted one that are looked for
+SHOWN_REFERENCES = 10  # of them, those the message names
+SMALL_BATCH = 50  # records to delete that are looked for one by one in the references
 PAGE_SIZE = 20  # records on a page of a listing; the last page has up to twice as many
 EMPTY_TOTALS = (
     "CAST(MAP {} AS MAP(VARCHAR, STRUCT(total_all BIGINT, total_published BIGINT)))"
@@ -211,6 +214,22 @@ def page_window(total: int, page: int | None, size: int) -> tuple[int, int, int,
         raise ValueError(f"there is no page {page}: the pages are 1 to {pages}")
     offset = (page - 1) * size
     return page, pages, offset, min(size, total - offset)
+
+
+class ReferencedError(ValueError):
+    """A delete that would leave records pointing at records that are gone."""
+
+    def __init__(self, references: dict[str, list[str]]):
+        self.references = references
+        parts = []
+        for target, pointing in references.items():
+            text = f"{target} is referenced by {', '.join(pointing[:SHOWN_REFERENCES])}"
+            if len(pointing) > SHOWN_REFERENCES:
+                more = len(pointing) - SHOWN_REFERENCES
+                plus = "+" if len(pointing) >= REFERENCE_LIMIT else ""
+                text += f" and {more:,}{plus} more"
+            parts.append(text)
+        super().__init__("not deleted: " + "; ".join(parts))
 
 
 class Store:
@@ -2577,10 +2596,58 @@ class Store:
             raise
         return rows
 
-    def delete(self, uris: list[str]) -> dict[str, int]:
+    def referencing_the(
+        self, uris: list[str], limit: int = REFERENCE_LIMIT
+    ) -> dict[str, list[str]]:
+        """The records that point at the records among `uris`, and are not among them:
+        `{record uri: [the uris of the records that point at it]}`, at most `limit` of
+        the pointing ones. They are read from the references of the etags, which are
+        made when a record is written: a scan of that column, no record is read.
+        Something that is not a record has no records that point at it."""
+        gone: dict[int, str] = {}
+        for record_uri in uris:
+            record_id = self.record_id_of(record_uri)
+            if record_id is not None:
+                gone[record_id] = record_uri
+        if not gone:
+            return {}
+        ids = list(gone)
+        if len(ids) <= SMALL_BATCH:  # a few: asked of the lists of references
+            rows = self.con.execute(
+                "SELECT record_uri, "
+                'list_filter("references", lambda x: list_contains(?, x)) '
+                'FROM etags WHERE list_has_any("references", ?) '
+                "AND NOT list_contains(?, record_id) LIMIT ?",
+                [ids, ids, ids, limit],
+            ).fetchall()
+        else:  # many: a join with them, a hash of the ids and not a loop over them
+            rows = self.con.execute(
+                "WITH gone AS (SELECT unnest(?::INTEGER[]) AS id) "
+                "SELECT e.record_uri, list(r.target) FROM etags e JOIN ("
+                'SELECT record_id, unnest("references") AS target FROM etags WHERE '
+                'len("references") > 0) r USING (record_id) WHERE r.target IN '
+                "(SELECT id FROM gone) AND e.record_id NOT IN (SELECT id FROM gone) "
+                "GROUP BY e.record_uri LIMIT ?",
+                [ids, limit],
+            ).fetchall()
+        found: dict[str, list[str]] = {}
+        for pointing, targets in rows:
+            for target in targets:
+                found.setdefault(gone[target], []).append(pointing)
+        return found
+
+    def delete(self, uris: list[str], check_references: bool = True) -> dict[str, int]:
+        """Delete the resources and what is embedded in them. When other records point
+        at a record (and are not deleted with it) nothing is deleted: the
+        `ReferencedError` says which records point at which (`check_references=False`
+        leaves them pointing at nothing)."""
         subs = {"@URIS@": sql_list(uris)}
         self.con.begin()
         try:
+            if check_references:
+                pointing = self.referencing_the(uris)
+                if pointing:
+                    raise ReferencedError(pointing)
             number = self._take_number()
             counted = dict(
                 self.con.execute(self._sql("delete_count.sql", **subs)).fetchall()
