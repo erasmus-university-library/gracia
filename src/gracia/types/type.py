@@ -43,6 +43,7 @@ from pyramid.view import view_config
 from zope.interface import implementer
 
 from gracia import (
+    files,
     forms,
     predicates,
     shacl,
@@ -532,6 +533,8 @@ class Record(Node):
                 if (lowest, highest) != (1, 1):  # not exactly one: none, one, or more,
                     node.name = "item"  # each of them added (a button) or removed
                     node.node_class = shapes.nested_class(nested)
+                    if depth == 0:  # an item of the record is named by its shape (file)
+                        node.title = shapes._value(nested, "name") or title
                     node.widget = deform.widget.MappingWidget(template="mapping_plain")
                     target = self.type if self.is_new else self
                     node = colander.SchemaNode(
@@ -555,6 +558,8 @@ class Record(Node):
                         f"nodes-{forms.local_name(path)}"  # the same on every page
                     )
                     node.icon = node.children[0].icon
+                    if depth == 0:  # of the record: a tab of its own
+                        node.own_tab = True
             else:
                 node = forms.leaf_node(shapes, prop, path)
                 if node is None and shapes.is_list(prop):
@@ -916,7 +921,7 @@ class Record(Node):
                         datatype=(
                             dates.datatype_of(data[node.name] or "")
                             if getattr(node, "date_kinds", None)
-                            else None
+                            else getattr(node, "datatype", None)
                         ),
                     )
 
@@ -1003,7 +1008,15 @@ class Record(Node):
         return found
 
     def check(self, data: dict) -> list[str]:
-        return []
+        """What is wrong with what the form says, besides what its fields say: the
+        names of the files."""
+        return files.form_file_problems(data)
+
+    def __getitem__(self, key: str):
+        """The traversal below a record: its files, at `files` (`gracia.files`)."""
+        if key == files.CONTAINER_NAME and self.uri:
+            return files.FilesContainer(self)
+        raise KeyError(key)
 
     def save(self) -> None:
         store = self.store

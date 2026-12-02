@@ -268,7 +268,7 @@ class EditViewTest(EditCase):
         self.assertIn('name="mbox"', response.text)
         self.assertIn('name="resource_uri"', response.text)
         tabs = re.findall(r'class="tab-title">([^<]+)', response.text)
-        self.assertEqual(tabs, ["Person", "Record"])
+        self.assertEqual(tabs, ["Person", "Files", "Record"])
 
     def test_saving_changes_the_content_and_keeps_what_the_form_cannot_show(self):
         response = self.edit(

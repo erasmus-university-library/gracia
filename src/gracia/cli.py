@@ -987,7 +987,18 @@ def cmd_serve(args) -> int:
             f"({args.threads} threads)",
             flush=True,
         )
-        waitress_serve(app, host=args.host, port=args.port, threads=args.threads)
+        # the largest body of a request: a chunk of a tus upload is 40 MB, and a file
+        # that is posted or put is no more than this
+        limit = config.parse_size(
+            settings.get("gracia.max_request_body_size") or config.MAX_REQUEST_BODY_SIZE
+        )
+        waitress_serve(
+            app,
+            host=args.host,
+            port=args.port,
+            threads=args.threads,
+            max_request_body_size=limit,
+        )
     finally:
         shutdown(app.registry)
     return 0

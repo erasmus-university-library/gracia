@@ -88,6 +88,33 @@ class INonRDFSource(ILDPResource):
     """Binary/non-RDF resource with optional companion /meta RDFSource."""
 
 
+class IFilesContainer(IBasicContainer):
+    """The files of a record, below it at `files`: a BasicContainer of its files (LDP),
+    where a POST adds a file."""
+
+    record = Attribute("the record the files are of")
+
+
+class IUploads(Interface):
+    """The uploads of a repository, at `uploads`: where a file is uploaded (tus) that no
+    record has yet. A file is linked into a record by its hash."""
+
+
+class IUpload(Interface):
+    """A file that is being uploaded (tus), below the uploads of a repository."""
+
+    name = Attribute("the id of the upload")
+
+
+class IFile(INonRDFSource):
+    """One file of a record, at `files/<name>`: a NonRDFSource (LDP), the source uri of
+    which is its http address. A PUT there replaces its content, a DELETE takes it away
+    from the record."""
+
+    record = Attribute("the record the file is of")
+    name = Attribute("the name of the file (gracia:fileName)")
+
+
 class IRecord(Interface):
     """A record of a type: its subject (`rec:<slug>:<n>`) and what is stored of it."""
 

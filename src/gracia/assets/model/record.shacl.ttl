@@ -2,6 +2,7 @@
 @prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .
 @prefix rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix gracia: <https://gracia.pub/ns/> .
+@prefix dash:   <http://datashapes.org/dash#> .
 
 # What every record has: the shape of the record itself. The content of the record, the blank node
 # `gracia:resource` points to, is described by the shape of its type, which is embedded here
@@ -21,6 +22,8 @@ gracia:RecordShape a sh:NodeShape ;
           sh:datatype xsd:string ; sh:maxCount 1 ; sh:pattern "^[a-z0-9]+(-[a-z0-9]+)*$" ] ,
         [ sh:path gracia:resource ; sh:name "Content" ; sh:order 3 ;
           sh:nodeKind sh:BlankNode ; sh:minCount 1 ; sh:maxCount 1 ] ,
+        [ sh:path gracia:hasFile ; sh:name "Files" ; sh:order 3.5 ;
+          sh:nodeKind sh:BlankNode ; sh:node gracia:FileShape ] ,
         [ sh:path gracia:is_published ; sh:name "Published" ; sh:order 4 ;
           sh:description "Whether the record is published" ;
           sh:datatype xsd:boolean ; sh:maxCount 1 ] ,
@@ -30,3 +33,29 @@ gracia:RecordShape a sh:NodeShape ;
         [ sh:path gracia:modified_at ; sh:name "Modified" ; sh:order 6 ;
           sh:description "When the record last changed (made when it is saved, shown in the time zone of the repository)" ;
           sh:datatype xsd:dateTime ; sh:maxCount 1 ] .
+
+# A file of a record (`gracia:hasFile`): a record has any number of them. They are on a tab of
+# their own in the form.
+gracia:FileShape a sh:NodeShape ;
+    sh:name "file" ;
+    sh:targetClass gracia:File ;
+    dash:propertyRole dash:IconRole ; sh:defaultValue "files" ;
+    gracia:headerTemplate ( "{}" gracia:fileName ) ;
+    sh:property
+        [ sh:path gracia:fileName ; sh:name "File" ; sh:order 1 ;
+          sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] ,
+        [ sh:path gracia:fileByteSize ; sh:name "Size" ; sh:order 2 ;
+          sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 ] ,
+        [ sh:path gracia:fileHash ; sh:name "Hash" ; sh:order 3 ;
+          sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ; sh:pattern "^[a-z0-9-]+:[0-9a-fA-F]+$" ] ,
+        [ sh:path gracia:fileFormat ; sh:name "Format" ; sh:order 4 ;
+          sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ; sh:pattern "^[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+$" ] ,
+        [ sh:path gracia:state ; sh:name "State" ; sh:order 5 ;
+          sh:description "Who can read the file: everyone (Public), those who are signed in (Restricted, Embargoed) or editors only (Private, Expired)" ;
+          sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ;
+          sh:defaultValue "Public" ;
+          sh:in ( "Public" "Restricted" "Embargoed" "Private" "Expired" ) ] ,
+        [ sh:path gracia:embargoUntil ; sh:name "Embargo until" ; sh:order 6 ;
+          sh:datatype xsd:date ; sh:maxCount 1 ] ,
+        [ sh:path gracia:expiresAt ; sh:name "Expires at" ; sh:order 7 ;
+          sh:datatype xsd:date ; sh:maxCount 1 ] .

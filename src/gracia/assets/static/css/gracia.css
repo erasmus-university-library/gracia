@@ -328,3 +328,10 @@ body > header {
   content: ""; position: absolute; inset: 0; background: rgba(255, 255, 255, .55);
   backdrop-filter: blur(3px); border-radius: inherit;
 }
+
+/* The upload field of a file (predicates/gracia_file_name.py, scripts/files.js): the hash, and a
+   place to drop the file on, which is uploaded at once */
+.file-upload-drop { border: 2px dashed var(--bs-border-color); background: var(--bs-tertiary-bg); cursor: pointer; }
+.file-upload-drop:hover, .file-upload-drop:focus-visible { border-color: var(--bs-primary); }
+.file-upload-drop.dragover { border-color: var(--bs-primary); background: var(--bs-primary-bg-subtle); }
+.file-upload .progress { height: .4rem; }

@@ -74,7 +74,9 @@ class NestedFormTest(FormCase):
         self.assertNotIn('name="street"', page)  # none, until one is added
         self.assertEqual(len(re.findall(r">place</label>", page)), 1)  # one label
         # one widget for each property of nodes of the form: places and marks
-        self.assertEqual(page.count('class="blank-nodes'), 2)
+        self.assertEqual(
+            page.count('class="blank-nodes'), 3
+        )  # places, marks and the files of the record
         self.assertEqual(len(re.findall(r"<details\s", page)), 0)
         self.assertIn('id="nodes-place"', page)
         self.assertRegex(

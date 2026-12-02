@@ -43,6 +43,12 @@ RDF_TYPE = RDF_NS.type
 RDF_JSON = RDF_NS.JSON
 RESOURCE = G_NS.resource  # record -> the blank node that holds the content
 RESOURCE_URI = G_NS.resource_uri  # record -> the name the resource is published under
+HAS_FILE = G_NS.hasFile  # record -> a blank node of a file it has (gracia:File)
+FILE_CLASS = G_NS.File
+FILE_NAME = G_NS.fileName  # file -> its name, unique in the record
+FILE_BYTE_SIZE = G_NS.fileByteSize  # file -> its size (xsd:integer)
+FILE_HASH = G_NS.fileHash  # file -> `sha512:<hex digest>`
+FILE_FORMAT = G_NS.fileFormat  # file -> its media type
 TITLE = (
     G_NS.title
 )  # repository -> its name for people (its id is the name of its schema)
@@ -102,7 +108,7 @@ SH_TARGET_CLASS = SH_NS.targetClass
 # -----------------------------------------------------
 
 # the first path segments that are views, not types
-RESERVED_SLUGS = frozenset({"api", "manage", "jobs", "deform", "_static"})
+RESERVED_SLUGS = frozenset({"api", "manage", "jobs", "deform", "_static", "uploads"})
 SLUG_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 # a record uri; the database checks the same
 RECORD_PATTERN = r"^rec:([a-z][a-z0-9-]*):([1-9][0-9]{0,17})$"

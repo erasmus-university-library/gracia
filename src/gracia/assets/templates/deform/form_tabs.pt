@@ -35,6 +35,7 @@
                 id="${tab.id}-tab" aria-controls="${tab.id}"
                 aria-selected="${'true' if tab.active else 'false'}"><i tal:condition="tab.icon"
                    class="bi bi-${tab.icon} me-1" aria-hidden="true"></i><span class="tab-title">${tab.title}</span><span
+                tal:condition="tab.counted" class="tab-count ms-1" data-count-of="${tab.counted}">(${tab.count})</span><span
                 tal:condition="tab.error" class="text-danger" title="This tab has an error"> ●</span></button>
       </li>
     </ul>

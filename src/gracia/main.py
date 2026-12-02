@@ -116,6 +116,10 @@ def includeme(config: Configurator) -> None:
         application.indexes = search.Indexes(settings["gracia.index_dir"])
         config.add_subscriber(search.on_records_changed, RecordsChanged)
 
+    for key in ("gracia.uploads_dir", "gracia.staging_dir"):  # where uploads wait
+        if settings.get(key):
+            Path(settings[key]).mkdir(parents=True, exist_ok=True)
+
     if str(settings.get("gracia.worker", "")).lower() in ("1", "true", "yes", "on"):
         # spawn the worker thread, that watches the change events
         worker = ChangeEventsWorker(
@@ -123,6 +127,7 @@ def includeme(config: Configurator) -> None:
             config.registry,
             lock_dir=ChangeEventsWorker.lock_dir_for(settings),
             storage_dir=settings.get("gracia.storage_dir") or None,
+            staging_dir=settings.get("gracia.staging_dir") or None,
             storage_threads=int(
                 settings.get("gracia.storage_threads") or STORAGE_THREADS
             ),
@@ -181,6 +186,7 @@ def includeme(config: Configurator) -> None:
     # what is below a repository besides its types (`jobs`, `deform`, `rec:`): the
     # nodes that say so with `@traversable`
     config.scan("gracia.jobs.web")
+    config.scan("gracia.files")  # the upload of the files of a record
     config.add_renderer(templates.DeformViewRenderer.name, templates.DeformViewRenderer)
     config.add_view(
         templates.DeformViews.serve,

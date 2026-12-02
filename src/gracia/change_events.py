@@ -12,8 +12,9 @@ from pathlib import Path
 import pyoxigraph as ox
 from pyramid.threadlocal import manager
 
+from gracia import files
 from gracia.graph import Graph, dataset_rdfxml, serialize_bytes
-from gracia.ocfl import OcflTarStore, repository_root, sync_storage
+from gracia.ocfl import IncomingFile, OcflTarStore, repository_root, sync_storage
 
 # the most rows a batch takes off the queue, and so the most records of an event ...
 BATCH = 5000
@@ -68,6 +69,7 @@ class ChangeEventsWorker:
         *,
         lock_dir=None,
         storage_dir=None,
+        staging_dir=None,
         storage_threads: int = STORAGE_THREADS,
         poll: float = POLL,
         batch: int = BATCH,
@@ -83,6 +85,8 @@ class ChangeEventsWorker:
         self.lock_dir = Path(lock_dir) if lock_dir else None
         # where the records are kept as OCFL objects (a root per repository)
         self.storage_dir = Path(storage_dir) if storage_dir else None
+        # where uploaded files wait until they are in a tar (`gracia.files`)
+        self.staging_dir = Path(staging_dir) if staging_dir else None
         self.storage_pool = futures.ThreadPoolExecutor(
             max_workers=max(1, storage_threads), thread_name_prefix="gracia-storage"
         )
@@ -278,6 +282,41 @@ class ChangeEventsWorker:
                 total += len(changes)
         return total
 
+    def preserve_record(self, storage, repo: str, record: str, own, message: str):
+        """Writes a record, and the files it lists (`gracia:hasFile`) that its tar does
+        not have yet, as one version. A file is in the tar when the ranges file has its
+        path with its digest. A file that is not is added from the staging directory
+        (`<staging_dir>/<sha512>/`); one that is in neither is an error in the log, and
+        the record is kept without it."""
+        data = own.serialize("ntriples").encode()
+        incoming = []
+        for name, algorithm, digest in files.listed_files(own, record):
+            path = files.logical_path(name)
+            if algorithm != "sha512":
+                log.error(
+                    "%s: %s: the file %s has a hash that is not a sha512: %r",
+                    repo,
+                    record,
+                    name,
+                    f"{algorithm}:{digest}",
+                )
+                continue
+            if storage.current_sha512(record, path) == digest:
+                continue
+            staged = files.staged_file(self.staging_dir, digest, name)
+            if staged is None:
+                log.error(
+                    "%s: %s: the file %s (sha512:%s) is not in the tar and not in "
+                    "the staging directory",
+                    repo,
+                    record,
+                    name,
+                    digest,
+                )
+                continue
+            incoming.append(IncomingFile(path, source_path=staged))
+        return storage.write_record(record, data, message, incoming)
+
     def preserve_records(self, repo: str, changes, graphs) -> list[futures.Future]:
         """Writes each record itself to its OCFL tar file, as sorted N-Triples.
 
@@ -307,10 +346,9 @@ class ChangeEventsWorker:
                 own = Graph(graphs[change.record]).extract_record(
                     change.record, change.record_id
                 )
-                data = own.serialize("ntriples").encode()
                 writing.append(
                     self.storage_pool.submit(
-                        storage.write_metadata, change.record, data, message
+                        self.preserve_record, storage, repo, change.record, own, message
                     )
                 )
         return writing

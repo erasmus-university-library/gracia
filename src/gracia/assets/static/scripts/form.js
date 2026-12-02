@@ -6,6 +6,17 @@
 // A submit button that is pressed is disabled and shows that the form is on its way (its
 // icon is a spinner), so that it is not pressed twice; the page that answers is a new one.
 (function () {
+  // A tab that is a sequence of nodes (the files of a record) says how many it has,
+  // (n): the server writes it, and this keeps it as nodes are added and taken away.
+  document.addEventListener("htmx:afterSettle", () => {
+    for (const count of document.querySelectorAll("[data-count-of]")) {
+      const root = document.getElementById(count.dataset.countOf);
+      if (!root) continue;
+      const nodes = root.querySelectorAll(":scope > .accordion > .blank-node");
+      count.textContent = "(" + nodes.length + ")";
+    }
+  });
+
   document.addEventListener("htmx:afterSettle", () => {
     const row = document.querySelector("[data-autofocus]");
     if (!row) return;

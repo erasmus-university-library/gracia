@@ -9,6 +9,9 @@ DEFAULT_DB = "gracia.db"
 CACHE_SIZES = ("graphs", "docs", "etags", "slugs", "referencing")
 _UNITS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
 DEFAULT_FILE = "config.ini"
+# the most that waitress takes in one request (it takes a gigabyte): a chunk of a tus
+# upload is 40 MB (`gracia.tus.CHUNK_SIZE`), and a file posted to a record is no more
+MAX_REQUEST_BODY_SIZE = "60M"
 
 
 def read(path: str | Path | None) -> dict[str, str]:
@@ -33,6 +36,8 @@ def read(path: str | Path | None) -> dict[str, str]:
         "gracia.cache_dir",
         "gracia.index_dir",
         "gracia.storage_dir",
+        "gracia.uploads_dir",
+        "gracia.staging_dir",
     ):  # from the config file
         if settings.get(key) and not Path(settings[key]).is_absolute():
             settings[key] = str(path.parent / settings[key])

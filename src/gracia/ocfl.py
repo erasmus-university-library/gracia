@@ -498,15 +498,30 @@ class OcflTarStore:
     def write_metadata(self, uri: str, data: bytes, message: str | None = None) -> bool:
         """Keeps `data` as the metadata of the record; False (and no new version) when
         it is that already."""
+        return self.write_record(uri, data, message)
+
+    def write_record(
+        self,
+        uri: str,
+        data: bytes,
+        message: str | None = None,
+        files: list[IncomingFile] | None = None,
+    ) -> bool:
+        """Keeps `data` as the metadata of the record and `files` with it, as one new
+        version; False (and no new version) when the metadata is that already and there
+        are no files."""
         digest = hashlib.sha512(data).hexdigest()
-        if self.current_sha512(uri, METADATA_PATH) == digest:
+        upsert = list(files or [])
+        if self.current_sha512(uri, METADATA_PATH) != digest:
+            upsert.append(IncomingFile(METADATA_PATH, content_bytes=data))
+        if not upsert:
             return False
         if not self._ready:
             self.initialize()
-        version = VersionMetadata(message=message) if message else None
-        self.commit_version(
-            uri, [IncomingFile(METADATA_PATH, content_bytes=data)], metadata=version
-        )
+        version = None
+        if message:
+            version = VersionMetadata(message=message)
+        self.commit_version(uri, upsert, metadata=version)
         return True
 
     def delete_metadata(self, uri: str, message: str | None = None) -> bool:

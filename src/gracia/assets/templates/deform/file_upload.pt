@@ -1,0 +1,31 @@
+<!-- The field of a file (predicates/gracia_file_name.py, FileUploadWidget): the place to drop its
+     file on, which is a button as a whole, and, once there is a file, its name (not to be changed:
+     it is disabled) with the View button, which opens the file in a tab of its own. Until the record
+     is saved with the file the place to drop on is not shown, the file is not replaced yet. The name is
+     the one the server made of the name of the file. static/scripts/files.js uploads the file with
+     tus to data-upload-url, in chunks of data-chunk-size bytes, and fills in the fields of the file;
+     what it shows is that of this template (files.js: refresh). -->
+<div class="file-upload" tal:attributes="data-upload-url url; data-chunk-size chunk_size;
+                                         data-saved-hash saved_hash;
+                                         data-state ('saved' if saved else 'pending') if uploaded else 'empty'">
+  <!-- a browser does not send a field that is disabled: the hidden one sends the name -->
+  <input type="hidden" name="${field.name}" class="file-upload-value" value="${cstruct}"/>
+  <div class="input-group mb-2 file-upload-named" tal:attributes="hidden None if uploaded else 'hidden'">
+    <input type="text" id="${field.oid}" class="form-control file-upload-name" value="${cstruct}"
+           disabled="disabled"/>
+    <a class="btn btn-outline-secondary file-upload-view" target="_blank" rel="noopener"
+       tal:attributes="href view_url or None; hidden None if (uploaded and view_url) else 'hidden'"><i
+         class="bi bi-box-arrow-up-right me-1" aria-hidden="true"></i>View</a>
+  </div>
+  <div class="file-upload-drop rounded p-3 text-center" role="button" tabindex="0"
+       tal:attributes="hidden 'hidden' if (uploaded and not saved) else None">
+    <i class="bi bi-cloud-arrow-up me-1" aria-hidden="true"></i>
+    <span class="file-upload-label">${'Replace the existing file' if saved else 'Upload a new file'}</span>
+    <input type="file" class="d-none file-upload-input" tabindex="-1" aria-label="Choose a file"/>
+  </div>
+  <div class="progress mt-2 d-none" role="progressbar" aria-label="Upload">
+    <div class="progress-bar"></div>
+  </div>
+  <div class="file-upload-state form-text" aria-live="polite"></div>
+  <div class="text-danger small" tal:condition="missing">There is no file yet: drop one here.</div>
+</div>

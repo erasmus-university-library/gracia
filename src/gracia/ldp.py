@@ -10,9 +10,9 @@ There are three layers, each with its own uri:
 A client of the API only sees the http address, so in what is served the record uri is
 replaced by the source uri.
 
-What is here so far: the RDF renderer (`rdf`), the etag and the preconditions
-(`If-Match`, `If-None-Match`), and the headers every answer has. Not yet: writing,
-containers, non-RDF sources."""
+What is here: the RDF renderer (`rdf`), the etag and the preconditions (`If-Match`,
+`If-None-Match`), the headers every answer has, the records, the containers (the types,
+the repository, the files of a record) and the files, which are non-RDF sources."""
 
 import hashlib
 import json
@@ -22,6 +22,7 @@ import pyoxigraph as ox
 from pyramid.config.views import MultiView
 from pyramid.httpexceptions import (
     HTTPBadRequest,
+    HTTPConflict,
     HTTPForbidden,
     HTTPMethodNotAllowed,
     HTTPNotAcceptable,
@@ -35,14 +36,17 @@ from pyramid.view import _find_views, view_config
 from zope.interface import providedBy
 
 from gracia import uri
+from gracia.files import File, file_nodes, listed_files
 from gracia.graph import Graph, ParseError
 from gracia.interfaces import (
     IBasicContainer,
+    IFile,
+    IFilesContainer,
     IIndirectContainer,
     IRDFSource,
     IRepository,
 )
-from gracia.store import ReferencedError, page_window
+from gracia.store import DuplicateValue, ReferencedError, page_window
 from gracia.types.type import HIDDEN, RecordDeleted, record_class
 
 # what can be asked for, in the order that wins when the request does not care: the
@@ -1077,6 +1081,208 @@ class RepositoryContainerView(RDFSourceView):
     )
     def no_shacl(self):
         raise HTTPNotFound()
+
+
+class FilesContainerView(RDFSourceView):
+    """The views of the files of a record, a BasicContainer: its members are the files,
+    which are non-RDF sources (`FileSourceView`). Registered for `IFilesContainer`,
+    which comes before the interfaces the other views are for (it has no record of its
+    own to write, and no shapes). A POST adds a file (`gracia.files.FileView.add`)."""
+
+    def exists(self) -> bool:
+        return True
+
+    def may_add(self) -> bool:
+        return bool(self.request.has_permission("edit", self.context))
+
+    def allowed(self) -> list[str]:
+        methods = ["GET", "HEAD", "OPTIONS"]
+        if self.may_add():
+            methods.append("POST")
+        return methods
+
+    def add_links(self, response) -> None:
+        response.headers.add("Link", f'<{LDP}BasicContainer>; rel="type"')
+        response.headers.add("Link", f'<{LDP}Resource>; rel="type"')
+
+    def add_allow(self, response) -> None:
+        response.headers["Allow"] = ", ".join(self.allowed())
+        if self.may_add():
+            response.headers["Accept-Post"] = "*/*"  # what is posted is a file
+
+    def members(self) -> list[tuple[str, str, str, str, str]]:
+        """The files that this person may read, by name: the address, the hash, the
+        size and the format of each (what the record says of it) and its name. A file
+        that is Private is not for everyone: it is not listed for who may not view
+        it."""
+        container, request = self.context, self.request
+        graph = container.record.graph
+        found = []
+        for name, node in sorted(file_nodes(container.record).items()):
+            if not request.has_permission("view", File(container, name)):
+                continue
+            digest = graph.value(node, uri.FILE_HASH)
+            size = graph.value(node, uri.FILE_BYTE_SIZE)
+            kind = graph.value(node, uri.FILE_FORMAT)
+            found.append(
+                (
+                    request.resource_url(container, name),
+                    digest.value if digest is not None else "",
+                    size.value if size is not None else "",
+                    kind.value if kind is not None else "",
+                    name,
+                )
+            )
+        return found
+
+    def container_graph(self, members: list) -> Graph:
+        home = ox.DefaultGraph()
+        source = ox.NamedNode(self.source_uri())
+        rdf_type = ox.NamedNode(uri.RDF_TYPE)
+        quads = [
+            ox.Quad(source, rdf_type, ox.NamedNode(LDP + "BasicContainer"), home),
+            ox.Quad(source, rdf_type, ox.NamedNode(LDP + "Container"), home),
+            ox.Quad(source, ox.NamedNode(uri.LABEL), ox.Literal("files"), home),
+        ]
+        contains = ox.NamedNode(LDP + "contains")
+        for address, _digest, size, kind, _name in members:
+            member = ox.NamedNode(address)
+            quads.append(ox.Quad(source, contains, member, home))
+            quads.append(
+                ox.Quad(member, rdf_type, ox.NamedNode(LDP + "NonRDFSource"), home)
+            )
+            if size:
+                integer = ox.NamedNode("http://www.w3.org/2001/XMLSchema#integer")
+                number = ox.Literal(size, datatype=integer)
+                quads.append(
+                    ox.Quad(member, ox.NamedNode(uri.FILE_BYTE_SIZE), number, home)
+                )
+            if kind:
+                quads.append(
+                    ox.Quad(
+                        member, ox.NamedNode(uri.FILE_FORMAT), ox.Literal(kind), home
+                    )
+                )
+        return Graph(ox.Dataset(quads))
+
+    def read(self):
+        request = self.request
+        negotiate(request)  # before any work is done
+        members = self.members()
+        etag = make_etag(
+            "files",
+            self.source_uri(),
+            *[f"{member[0]} {member[1]}" for member in members],
+        )
+        response = request.response
+        response.cache_control = "private, no-cache"
+        response.etag = etag
+        self.add_allow(response)
+        self.add_links(response)
+        if etag in request.if_none_match:
+            raise HTTPNotModified(headers={"ETag": response.headers["ETag"]})
+        return self.container_graph(members)
+
+    # a view for each type, and the 406 (see `RDFSourceView.read`)
+    for media_type in SUPPORTED_RDF_TYPES:
+        read = view_config(
+            context=IFilesContainer,
+            request_method=SAFE_METHODS,
+            accept=media_type,
+            renderer="rdf",
+        )(read)
+    read = view_config(
+        context=IFilesContainer, request_method=SAFE_METHODS, renderer="rdf"
+    )(read)
+
+    @view_config(context=IFilesContainer, request_method="OPTIONS")
+    def options(self):
+        response = self.request.response
+        response.status = 204
+        response.content_type = None
+        self.add_allow(response)
+        self.add_links(response)
+        return response
+
+    @view_config(context=IFilesContainer, request_method=("PUT", "PATCH", "DELETE"))
+    def not_allowed(self):
+        raise HTTPMethodNotAllowed(headers={"Allow": ", ".join(self.allowed())})
+
+    # it is not a record: there are no shapes of it
+    @view_config(
+        context=IFilesContainer,
+        name="shacl",
+        request_method=(*SAFE_METHODS, "OPTIONS"),
+    )
+    def no_shacl(self):
+        raise HTTPNotFound()
+
+
+class FileSourceView:
+    """The views of a file of a record, a non-RDF source: its source uri is its http
+    address. GET and PUT are `gracia.files.FileView.download` and `replace`; here are
+    what is LDP besides: OPTIONS, DELETE, which takes the file away from the record (its
+    bytes stay in the tar, where every version of the record is), and the PATCH that is
+    not supported."""
+
+    def __init__(self, request):
+        self.request = request
+        self.context = request.context
+        add_headers(request)
+
+    def may_change(self) -> bool:
+        return bool(self.request.has_permission("edit", self.context))
+
+    def allowed(self) -> list[str]:
+        methods = ["GET", "HEAD", "OPTIONS"]
+        if self.may_change():
+            methods += ["PUT", "DELETE"]
+        return methods
+
+    def add_links(self, response) -> None:
+        response.headers.add("Link", f'<{LDP}Resource>; rel="type"')
+        response.headers.add("Link", f'<{LDP}NonRDFSource>; rel="type"')
+
+    def digest(self) -> str | None:
+        """The SHA-512 of the content the record says the file has: its ETag."""
+        record = self.context.record
+        for name, algorithm, text in listed_files(record.graph, record.uri):
+            if name == self.context.name and algorithm == "sha512":
+                return text
+        return None
+
+    @view_config(context=IFile, request_method="OPTIONS")
+    def options(self):
+        response = self.request.response
+        response.status = 204
+        response.content_type = None
+        response.headers["Allow"] = ", ".join(self.allowed())
+        if self.may_change():
+            response.headers["Accept-Put"] = "*/*"  # what is put is the file
+        self.add_links(response)
+        return response
+
+    @view_config(context=IFile, request_method="DELETE", permission="edit")
+    def delete(self):
+        """Take the file away from the record: 204. What the record says of its files
+        is all that there is to change: the tar has every version of the record, and
+        with them the bytes of the file. The precondition is `If-Match`."""
+        request, record = self.request, self.context.record
+        check_if_match(request, self.digest(), required=enforced(request))
+        record.graph.discard_node(record.uri, uri.HAS_FILE, self.context.node)
+        try:
+            record.save()
+        except DuplicateValue as err:
+            raise HTTPConflict(str(err)) from None
+        response = request.response
+        response.status = 204
+        response.content_type = None
+        return response
+
+    @view_config(context=IFile, request_method="PATCH")
+    def patch(self):
+        """A file is replaced by PUT: it is not patched."""
+        raise HTTPMethodNotAllowed(headers={"Allow": ", ".join(self.allowed())})
 
 
 def includeme(config):

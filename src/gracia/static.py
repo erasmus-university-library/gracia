@@ -47,6 +47,12 @@ form_js = (
         library, "scripts/form.js"
     )
 )
+tus_js = Resource(  # tus-js-client 4.3.1 (vendored: static/vendor/tus-js-client/)
+    library, "vendor/tus-js-client/tus.min.js"
+)
+files_js = Resource(  # files dropped on a form are uploaded (tus), saved with the form
+    library, "scripts/files.js", depends=[tus_js, htmx_js]
+)
 jobs_js = Resource(library, "scripts/jobs.js", depends=[bootstrap_js, htmx_js])
 api_browser_js = Resource(library, "scripts/apibrowser.js")
 manage_js = Resource(
@@ -197,6 +203,9 @@ def need_form(form) -> None:
     reference_js.need()  # a reference is looked for by its label
     uri_select_js.need()  # a choice of URIs
     htmx_js.need()  # the buttons of a sequence of blank nodes ask the server
+    for child in getattr(form, "children", ()):
+        if getattr(child.schema, "own_tab", False):  # the files of a record: a node
+            files_js.need()  # may be added, which has a field to upload a file with
     found = form.get_widget_resources()
     for spec in (*found["js"], *found["css"]):
         _resource(spec).need()

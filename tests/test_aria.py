@@ -53,7 +53,7 @@ class AriaTest(FormCase):
         self.assertEqual(unnamed, [])
         self.assertEqual(page.select("[aria-invalid]"), [])  # none is wrong yet
         tabs = page.select("[data-bs-toggle=tab]")
-        self.assertEqual(len(tabs), 2)
+        self.assertEqual(len(tabs), 3)
         for tab in tabs:
             panel = one(page, "#" + attr(tab, "aria-controls"))
             self.assertEqual(panel.get("role"), "tabpanel")

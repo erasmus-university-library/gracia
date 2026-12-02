@@ -1,0 +1,9 @@
+<!-- The size of a file (predicates/gracia_file_byte_size.py): shown as a person reads it, in a field
+     that is disabled (grey, and not to be changed), and sent as the number of bytes by a hidden field,
+     because a browser does not send a disabled one. scripts/files.js changes both when a file is
+     uploaded. -->
+<div class="file-size-field">
+  <input type="hidden" name="${field.name}" value="${cstruct}"/>
+  <input type="text" id="${field.oid}" class="form-control file-size" disabled="disabled"
+         value="${shown}" aria-live="polite"/>
+</div>

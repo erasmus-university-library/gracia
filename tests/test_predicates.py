@@ -115,7 +115,7 @@ class RecordShapeTest(PredicateCase):
         self.assertEqual(
             set(properties),
             {uri.RESOURCE_URI, uri.LABEL, uri.SLUG, uri.RESOURCE}
-            | {uri.IS_PUBLISHED, uri.CREATED_AT, uri.MODIFIED_AT},
+            | {uri.IS_PUBLISHED, uri.CREATED_AT, uri.MODIFIED_AT, uri.G_NS.hasFile},
         )  # what every record has: and nothing else (the shape is closed)
         embedded = data.objects(properties[uri.RESOURCE], ox.NamedNode(SH + "node"))
         self.assertEqual(len(embedded), 1)  # the shape of a person, on gracia:resource
@@ -128,7 +128,7 @@ class RecordShapeTest(PredicateCase):
         # a type without a shape still has the record shape and its class
         data, node = assets.record_shape(None, FOAF + "Person")
         properties = data.objects(node, ox.NamedNode(SH + "property"))
-        self.assertEqual(len(properties), 7)
+        self.assertEqual(len(properties), 8)
         classes = [
             c for p in properties for c in data.objects(p, ox.NamedNode(SH + "class"))
         ]
@@ -145,6 +145,7 @@ class RecordShapeTest(PredicateCase):
                 "label",
                 "slug",
                 "resource",
+                "hasFile",
                 "is_published",
                 "created_at",
                 "modified_at",
@@ -152,7 +153,7 @@ class RecordShapeTest(PredicateCase):
         )
         tabs = re.findall(r'class="tab-title">([^<]+)', self.page().text)
         self.assertEqual(
-            tabs, ["Person", "Record"]
+            tabs, ["Person", "Files", "Record"]
         )  # the content is a tab, loose fields another
         # every node knows the property it is for
         schema = record.edit_schema()
@@ -163,6 +164,7 @@ class RecordShapeTest(PredicateCase):
                 uri.LABEL,
                 uri.SLUG,
                 uri.RESOURCE,
+                uri.G_NS.hasFile,
                 uri.IS_PUBLISHED,
                 uri.CREATED_AT,
                 uri.MODIFIED_AT,

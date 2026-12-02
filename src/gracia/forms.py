@@ -18,9 +18,10 @@ from deform.template import ZPTRendererFactory, default_dir
 from gracia import static
 from gracia.graph import Graph
 from gracia.shacl import RDF_TYPE
-from gracia.uri import G_NS, local_name, parse_record_uri, uri_label
+from gracia.uri import G_NS, XSD_NS, local_name, parse_record_uri, uri_label
 from gracia.utils import assets, dates
 
+LOOSE_ICON = "boxes"  # of the tab that has the fields of the record itself
 GENERIC_ICON = "link-45deg"  # of a reference to a record, when it is not said what of
 # the languages that the menu of a LanguageWidget lists, by their codes
 LANGUAGES = [
@@ -173,6 +174,19 @@ def change_sequence(
         field.widget.open_index = max(0, index - 1)
     field.sequence_fields = []  # what was posted is not what is shown now
     return field.widget.serialize(field, items)
+
+
+# A choice of values (sh:in) that has one to begin with (sh:defaultValue): a node
+# that is new, and so has no value, has it chosen.
+class DefaultSelectWidget(deform.widget.SelectWidget):
+    def __init__(self, default: str, **kw):
+        super().__init__(**kw)
+        self.default = default
+
+    def serialize(self, field, cstruct, **kw):
+        if cstruct in (colander.null, None, ""):
+            cstruct = self.default
+        return super().serialize(field, cstruct, **kw)
 
 
 # A select of URIs, each named by what is left of it when the namespace is taken off,
@@ -528,35 +542,69 @@ class TabsWidget(deform.widget.FormWidget):
     def tabs(self, form, cstruct=None) -> list[SimpleNamespace]:
         static.bootstrap_icons_css.need()  # the icon of the Save button
         found = []
-        loose = [c for c in form.children if not isinstance(c.typ, colander.Mapping)]
+        loose = [
+            c
+            for c in form.children
+            if not isinstance(c.typ, colander.Mapping)
+            and not getattr(c.schema, "own_tab", False)
+        ]
         for child in form.children:
-            if isinstance(child.typ, colander.Mapping):
+            if getattr(
+                child.schema, "own_tab", False
+            ):  # a sequence of the record: Files
+                icon = getattr(child.schema, "icon", None)
+                found.append((child.title, None, [child], child.error, icon))
+            elif isinstance(child.typ, colander.Mapping):
                 chosen = self._choice(child, cstruct)
                 title = chosen["label"] if chosen else child.title
                 icon = (chosen or {}).get("icon") or getattr(child.schema, "icon", None)
                 found.append((title, child, [child], child.error, icon))
         if loose:
             found.append(
-                (self.loose_title, None, loose, any(c.error for c in loose), None)
+                (
+                    self.loose_title,
+                    None,
+                    loose,
+                    any(c.error for c in loose),
+                    LOOSE_ICON,
+                )
             )
         first = next((i for i, tab in enumerate(found) if tab[3]), 0)
-        return [
-            SimpleNamespace(
-                id=f"{form.formid}-tab-{i}",
-                icon=icon,
-                title=title,
-                mapping=mapping,
-                fields=fields,
-                error=bool(error),
-                active=i == first,
-                # the fields that only some resources have (the script hides them)
-                only_for=json.dumps(
-                    getattr(getattr(mapping, "schema", None), "only_for_fields", None)
-                    or {}
-                ),
+        made = []
+        for i, (title, mapping, fields, error, icon) in enumerate(found):
+            counted, count = None, 0  # a tab that is a sequence says how many it has
+            for child in fields:
+                if getattr(child.schema, "own_tab", False):
+                    counted = child.oid
+                    count = self._count(cstruct, child.name)
+            made.append(
+                SimpleNamespace(
+                    id=f"{form.formid}-tab-{i}",
+                    icon=icon,
+                    title=title,
+                    mapping=mapping,
+                    fields=fields,
+                    counted=counted,
+                    count=count,
+                    error=bool(error),
+                    active=i == first,
+                    # the fields that only some resources have (the script hides them)
+                    only_for=json.dumps(
+                        getattr(
+                            getattr(mapping, "schema", None), "only_for_fields", None
+                        )
+                        or {}
+                    ),
+                )
             )
-            for i, (title, mapping, fields, error, icon) in enumerate(found)
-        ]
+        return made
+
+    @staticmethod
+    def _count(cstruct, name: str) -> int:
+        values = cstruct.get(name) if isinstance(cstruct, dict) else None
+        if isinstance(values, list):
+            return len(values)
+        return 0
 
 
 class Form(deform.Form):
@@ -612,6 +660,11 @@ def leaf_node(
         validators.append(colander.OneOf(choices))
     title = shapes.property_title(prop, path)
     description = shapes._value(prop, "description") or ""
+    integer = ox.NamedNode(XSD_NS.integer) in shapes._objects(prop, "datatype")
+    if integer:
+        validators.append(
+            colander.Regex(re.compile(r"^[0-9]+$"), msg="Not a whole number")
+        )
     text = colander.SchemaNode(
         colander.String(),
         name="value",
@@ -619,6 +672,8 @@ def leaf_node(
         missing=colander.required if required else "",
         validator=colander.All(*validators),
     )
+    if integer:
+        text.datatype = XSD_NS.integer  # written as an xsd:integer, not as text
     area = shapes.wants_text_area(prop)
     if area:
         text.widget = deform.widget.TextAreaWidget(rows=4, cols=None)
@@ -641,10 +696,18 @@ def leaf_node(
             text.widget.attributes = {  # ty: ignore[missing-attribute]
                 "data-follow-tab": json.dumps(said)
             }
-    elif choices:  # sh:in: a choice of the values, none to begin with
-        text.widget = deform.widget.SelectWidget(
-            values=[("", "- choose -"), *((c, c) for c in choices)]
-        )
+    elif choices:  # sh:in: a choice of the values: one to begin with, or none
+        starts = [
+            o.value for o in shapes._objects(prop, "defaultValue") if o.value in choices
+        ]
+        if starts:
+            text.widget = DefaultSelectWidget(
+                starts[0], values=[(c, c) for c in choices]
+            )
+        else:
+            text.widget = deform.widget.SelectWidget(
+                values=[("", "- choose -"), *((c, c) for c in choices)]
+            )
     if shapes.has_editor(prop, LANGUAGE_EDITOR) and not shapes.allows_language(prop):
         text.widget = LanguageCodeWidget()
         validators.append(
