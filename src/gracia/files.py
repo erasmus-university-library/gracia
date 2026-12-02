@@ -110,6 +110,11 @@ NOT_FURTHER = (Deny, Everyone, "view")
 # among them everything that XML does not allow
 FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 CONTAINER_NAME = "files"
+# the uri of a file as it is stored: `file:files/<name>`, the name percent-encoded. It
+# is the address of the file below the source uri of its record, `<source>files/<name>`,
+# and says nothing of the record, so it is the same when the record is exported and
+# imported as another
+FILE_URI_PREFIX = f"file:{CONTAINER_NAME}/"
 XSD_INTEGER = "http://www.w3.org/2001/XMLSchema#integer"
 
 

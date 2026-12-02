@@ -582,12 +582,11 @@ class Store:
         self.close()
 
     @staticmethod
-    def template_select(template, context) -> str:
-        """The rows `(s, loc, text)` that a property template makes of the stored
-        values (a SELECT, to be put in the statements of `template_statements`)."""
-        self = template
-        flat, of_type = context.flat, context.of_type
-        names = [f"v{i}" for i in range(len(self.sources))]
+    def template_expression(template, names: list[str]) -> str:
+        """The SQL of the text that a template makes, of the columns (`names`: one for
+        each of its sources, in the order of the template) that hold the values, which
+        are NULL where a source has none: an optional part is left out when one of its
+        sources has none."""
 
         def expression(pieces) -> str:
             parts = []
@@ -598,12 +597,23 @@ class Store:
                     parts.append(names[value])
                 else:
                     present = " AND ".join(
-                        f"{names[i]} IS NOT NULL" for i in self.sources_in(value)
+                        f"{names[i]} IS NOT NULL" for i in template.sources_in(value)
                     )
                     parts.append(
                         f"CASE WHEN {present} THEN {expression(value)} ELSE '' END"
                     )
             return f"concat({', '.join(parts)})"
+
+        return expression(template.pieces)
+
+    @staticmethod
+    def template_select(template, context) -> str:
+        """The rows `(s, loc, text)` that a property template makes of the stored
+        values (a SELECT, to be put in the statements of `template_statements`)."""
+        self = template
+        flat, of_type = context.flat, context.of_type
+        names = [f"v{i}" for i in range(len(self.sources))]
+        expression = Store.template_expression
 
         used = (*self.sources, *([self.when[0]] if self.when else []))
         columns = [
@@ -625,7 +635,7 @@ class Store:
             f" AND regexp_matches(text, {literal(IRI_PATTERN)})" if self.iri else ""
         )
         made = f"""SELECT s, loc, text FROM (
-                SELECT s, loc, trim({expression(self.pieces)}) AS text FROM (
+                SELECT s, loc, trim({expression(self, names)}) AS text FROM (
                     SELECT s, loc, {", ".join(columns)}
                     FROM {flat}
                     WHERE {of_type} AND p IN ({", ".join(literal(p) for p in used)})

@@ -16,7 +16,7 @@ the repository, the files of a record) and the files, which are non-RDF sources.
 
 import hashlib
 import json
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import pyoxigraph as ox
 from pyramid.config.views import MultiView
@@ -36,7 +36,13 @@ from pyramid.view import _find_views, view_config
 from zope.interface import providedBy
 
 from gracia import uri
-from gracia.files import File, file_nodes, listed_files
+from gracia.files import (
+    FILE_URI_PREFIX,
+    File,
+    encoded_name,
+    file_nodes,
+    listed_files,
+)
 from gracia.graph import Graph, ParseError
 from gracia.interfaces import (
     IBasicContainer,
@@ -236,6 +242,8 @@ def inline_resource(
             continue
         subject = names.get(quad.subject, quad.subject)
         obj = names.get(quad.object, quad.object)
+        if isinstance(obj, ox.NamedNode):
+            obj = stored_file_uri(obj, sources)
         quads.append(ox.Quad(subject, quad.predicate, obj, home))
     if entity is not None:
         quads.append(ox.Quad(record_node, ox.NamedNode(uri.RESOURCE), content, home))
@@ -244,6 +252,18 @@ def inline_resource(
             ox.Quad(record_node, ox.NamedNode(uri.RESOURCE_URI), resource_uri, home)
         )
     return Graph(ox.Dataset(quads)), entity
+
+
+def stored_file_uri(term, sources: list[str]):
+    """What a document says of a file of the record by its address
+    (`<source>files/<name>`) is stored as the uri of the file (`file:files/<name>`):
+    the address of a site is not what a record keeps."""
+    for source in sources:
+        start = source.rstrip("/") + "/files/"
+        if term.value.startswith(start):
+            name = unquote(term.value[len(start) :])
+            return ox.NamedNode(FILE_URI_PREFIX + encoded_name(name))
+    return term
 
 
 def validation_report(errors, names: dict[str, str]) -> Graph:
@@ -434,6 +454,11 @@ class RDFSourceView:
                 predicate = MAIN_ENTITY
             subject = names.get(quad.subject, quad.subject)
             obj = names.get(quad.object, quad.object)
+            if isinstance(obj, ox.NamedNode) and obj.value.startswith(FILE_URI_PREFIX):
+                # the uri of a file, as it is stored (`file:files/a.pdf`: it does not
+                # change with the address of the site), is its address here
+                name = unquote(obj.value[len(FILE_URI_PREFIX) :])
+                obj = ox.NamedNode(self.request.resource_url(record, "files", name))
             quads.append(ox.Quad(subject, predicate, obj, ox.DefaultGraph()))
         return Graph(ox.Dataset(quads))
 

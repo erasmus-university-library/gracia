@@ -309,11 +309,14 @@ ex:CreativeWorkShape a sh:NodeShape ;
         sh:message "schema:isPartOf must reference a valid Collection, Series/Periodical, PublicationVolume, or PublicationIssue."
     ] ;
 
-    # Attached files (PDFs, datasets, supplements)
+    # Attached files (PDFs, datasets, supplements): the public files of the record are
+    # here, made of the files of the record when it is written (gracia:fileProjection:
+    # see gracia.projection). A media object that has another content URL is left alone.
     sh:property [
         sh:path schema:encoding ;
         sh:name "encoding" ;
         sh:order 24 ;
+        gracia:fileProjection [ ] ;
         sh:node ex:MediaObjectShape
     ] .
 
@@ -568,13 +571,16 @@ ex:MediaObjectShape a sh:NodeShape ;
     sh:name "Media object" ;
     sh:class schema:MediaObject ;
 
+    # (gracia:fileTemplate: what the node is made of when it is the node of a file of the
+    # record; gracia:fileURI is the uri of the file, which finds its node)
     sh:property [
         sh:path schema:contentUrl ;
         sh:name "content URL" ;
         sh:order 2 ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:nodeKind sh:IRI
+        sh:nodeKind sh:IRI ;
+        gracia:fileTemplate ( "{}" gracia:fileURI )
     ] ;
     sh:property [
         sh:path schema:encodingFormat ;
@@ -582,21 +588,24 @@ ex:MediaObjectShape a sh:NodeShape ;
         sh:order 3 ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:datatype xsd:string
+        sh:datatype xsd:string ;
+        gracia:fileTemplate ( "{}" gracia:fileFormat )
     ] ;
     sh:property [
         sh:path schema:name ;
         sh:name "name" ;
         sh:order 1 ;
         sh:maxCount 1 ;
-        sh:datatype xsd:string
+        sh:datatype xsd:string ;
+        gracia:fileTemplate ( "{}" gracia:fileName )
     ] ;
     sh:property [
         sh:path schema:contentSize ;
         sh:name "content size" ;
         sh:order 4 ;
         sh:maxCount 1 ;
-        sh:datatype xsd:string
+        sh:datatype xsd:string ;
+        gracia:fileTemplate ( "{} B" gracia:fileByteSize )
     ] .
 
 # ============================================================================

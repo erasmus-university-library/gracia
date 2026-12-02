@@ -49,6 +49,15 @@ FILE_NAME = G_NS.fileName  # file -> its name, unique in the record
 FILE_BYTE_SIZE = G_NS.fileByteSize  # file -> its size (xsd:integer)
 FILE_HASH = G_NS.fileHash  # file -> `sha512:<hex digest>`
 FILE_FORMAT = G_NS.fileFormat  # file -> its media type
+FILE_URI = (
+    G_NS.fileURI
+)  # not stored: the uri of a file, `file:files/<name>` (a source of
+# `gracia:fileTemplate`)
+FILE_PROJECTION = (
+    G_NS.fileProjection
+)  # property shape -> how the files are projected on it
+APPLIES_TO = G_NS.appliesTo  # file projection -> the shape of the files that it is for
+FILE_TEMPLATE = G_NS.fileTemplate  # property shape -> (template source...) of a file
 TITLE = (
     G_NS.title
 )  # repository -> its name for people (its id is the name of its schema)

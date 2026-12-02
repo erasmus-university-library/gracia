@@ -3,7 +3,7 @@ from urllib.parse import quote
 import colander
 import deform.widget
 
-from gracia import static, tus, uri
+from gracia import projection, static, tus, uri
 from gracia.files import listed_files
 from gracia.predicates import Predicate
 
@@ -74,9 +74,17 @@ class FileUploadWidget(deform.widget.TextInputWidget):
 
 
 class FileNamePredicate(Predicate):
-    """`gracia:fileName`: the field of a file that is uploaded (`FileUploadWidget`)."""
+    """`gracia:fileName`: the field of a file that is uploaded (`FileUploadWidget`), and
+    the place of the hook that puts the files in the resource of the record: it is for
+    every type (the record shape has the files), and does what the shapes of the type
+    say with `gracia:fileProjection` (`gracia.projection`), which is nothing when they
+    say none."""
 
     uri = uri.FILE_NAME
+
+    def on_write_sql(self, context) -> list[str]:
+        shapes, shape = context.type.shacl_shape()
+        return projection.statements(context, shapes, shapes.file_projections(shape))
 
     def schema_node(self, record, request, schema_node=None):
         if schema_node is None or request is None:
