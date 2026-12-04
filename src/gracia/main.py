@@ -16,6 +16,7 @@ from gracia import (
     scan,
     static,
     templates,
+    tus,
 )
 from gracia.cache import Cache
 from gracia.change_events import (
@@ -116,6 +117,9 @@ def includeme(config: Configurator) -> None:
         application.indexes = search.Indexes(settings["gracia.index_dir"])
         config.add_subscriber(search.on_records_changed, RecordsChanged)
 
+    tus.limits(
+        settings
+    )  # a setting that is wrong stops the start, not the first upload
     for key in ("gracia.uploads_dir", "gracia.staging_dir"):  # where uploads wait
         if settings.get(key):
             Path(settings[key]).mkdir(parents=True, exist_ok=True)

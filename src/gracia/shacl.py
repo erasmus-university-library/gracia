@@ -27,6 +27,13 @@ DASH_URI = ox.NamedNode(
 LIST_EDITOR = ox.NamedNode(
     G_NS.URIListEditor
 )  # an rdf:list of IRIs, in the order the form puts them in
+HIDDEN_EDITOR = ox.NamedNode(G_NS.HiddenInputWidget)  # a field that is a hidden input
+FILE_REFERENCE_EDITOR = ox.NamedNode(
+    G_NS.FileReferenceWidget
+)  # a reference to a file of the record, or to an address
+FILE_NODE_EDITOR = ox.NamedNode(
+    G_NS.FileBlankNodeWidget
+)  # the nodes of the files: their x marks them deleted
 ROLE_NAMES = {
     DASH + "LabelRole": "label",
     DASH + "KeyInfoRole": "key_info",
@@ -101,7 +108,14 @@ class Shapes(Graph):
         objects = self._objects(subject, predicate)
         return objects[0].value if objects else None
 
+    def wants_file_reference(self, prop) -> bool:
+        """Whether the property refers to a file (a file of the record, or an address):
+        a FileReferenceWidget (`dash:editor gracia:FileReferenceWidget`)."""
+        return self.has_editor(prop, FILE_REFERENCE_EDITOR)
+
     def _editable(self, prop, many: bool = False) -> bool:
+        if self.wants_file_reference(prop):  # an IRI that is a field
+            return True
         if self.is_list(prop) and not many:
             return False  # the one value is a list: the rows of it are the fields
         if (self._objects(prop, "node") and not self.by_uri(prop)) or (
@@ -116,6 +130,7 @@ class Shapes(Graph):
         return (
             ox.NamedNode(SH_NS.IRI) not in kinds
             or self.has_editor(prop, DASH_URI)
+            or self.has_editor(prop, HIDDEN_EDITOR)
             or bool(self._objects(prop, "in"))  # a choice of IRIs (the types)
         )
 
@@ -246,6 +261,12 @@ class Shapes(Graph):
     # fill in
     def by_uri(self, prop) -> bool:
         return self.has_editor(prop, DASH_URI) or self.is_list(prop)
+
+    def wants_hidden_input(self, prop) -> bool:
+        return self.has_editor(prop, HIDDEN_EDITOR)
+
+    def wants_file_nodes(self, prop) -> bool:
+        return self.has_editor(prop, FILE_NODE_EDITOR)
 
     def wants_text_area(self, prop) -> bool:
         return self.has_editor(prop, DASH_TEXT_AREA)
@@ -527,108 +548,6 @@ class Shapes(Graph):
         walk(shape, ())
         return found
 
-    # ---- the projection of the files: gracia:fileProjection
-    # -----------------------------------------------------------------
-
-    def file_projections(self, shape) -> list[FileProjection]:
-        """The projections that the shape of a record says (and the shapes below it):
-        the files are the nodes of a property of the resource, or of a node below it.
-        The nodes between the record and the property can only be one each
-        (sh:maxCount 1), and have a class: the files are put under the one that is
-        there, or under one that is made, and what is made is taken away when no file
-        is left (see `gracia.projection`). A ValueError says what is wrong with a
-        shape."""
-        found: list[FileProjection] = []
-
-        def walk(node, chain, classes, singles, above) -> None:
-            for path, prop in self.properties(node):
-                nested = self.nested_shape(prop)
-                heads = self.objects(prop, ox.NamedNode(uri.FILE_PROJECTION))
-                if heads:
-                    found.append(
-                        self._projection(
-                            prop, path, nested, chain, classes, singles, heads[0]
-                        )
-                    )
-                elif nested is not None and nested not in (*above, node):
-                    single = self._value(prop, "maxCount") == "1"
-                    walk(
-                        nested,
-                        (*chain, path),
-                        (*classes, self.nested_class(nested)),
-                        (*singles, single),
-                        (*above, node),
-                    )
-
-        walk(shape, (), (), (), ())
-        return found
-
-    def _projection(
-        self, prop, path: str, nested, chain, classes, singles, head
-    ) -> FileProjection:
-        if not chain:
-            raise ValueError(
-                f"{path}: the files are projected on the content, not here"
-            )
-        for step, single in zip(chain, singles, strict=True):
-            if not single:
-                raise ValueError(
-                    f"{path}: the files are projected below {step}, which can have "
-                    f"only one node (sh:maxCount 1) for them to be put under"
-                )
-        for step, kind in zip(chain[1:], classes[1:], strict=True):
-            if kind is None:  # (the first is the content of the record, which is there)
-                raise ValueError(
-                    f"{path}: {step} has a class (sh:class) for it to be made when the "
-                    f"first file is projected"
-                )
-        if nested is None or self.is_list(prop):
-            raise ValueError(
-                f"{path}: the nodes of a projection have a shape (sh:node) and are not "
-                f"a list"
-            )
-        node_class = self.nested_class(nested)
-        if node_class is None:
-            raise ValueError(
-                f"{path}: the shape of a projection has a class (sh:class)"
-            )
-        fields = []
-        for target, field_prop in self.properties(nested):
-            heads = self.objects(field_prop, ox.NamedNode(uri.FILE_TEMPLATE))
-            if not heads:
-                continue
-            template = PropertyTemplate.from_list(self, heads, target)
-            for source in template.sources:
-                if source not in FILE_SOURCES:
-                    raise ValueError(
-                        f"{target}: {source} is not something a file has: it is one "
-                        f"of {', '.join(sorted(local_name(s) for s in FILE_SOURCES))}"
-                    )
-            template = dataclasses.replace(template, iri=self.is_iri(field_prop))
-            datatype = self._objects(field_prop, "datatype")
-            kind = datatype[0].value if datatype else None
-            if kind == "http://www.w3.org/2001/XMLSchema#string":
-                kind = None
-            key = template.sources == (uri.FILE_URI,) and template.pieces == (
-                ("source", 0),
-            )
-            fields.append(FileField(template, kind, key))
-        keys = [field for field in fields if field.key]
-        if len(keys) != 1 or not keys[0].template.iri:
-            raise ValueError(
-                f"{path}: one property of the shape of a projection is the uri of the "
-                f'file (gracia:fileTemplate ( "{{}}" gracia:fileURI )), an IRI'
-            )
-        applies = self.objects(head, ox.NamedNode(uri.APPLIES_TO))
-        return FileProjection(
-            chain=chain,
-            classes=classes[1:],
-            property=path,
-            node_class=node_class,
-            fields=tuple(fields),
-            applies=applies[0] if applies else None,
-        )
-
     # A template can also be in an alternative of an sh:or of the node shape, on a
     # property
     # of it: it is then for the nodes that have that alternative, which says which by
@@ -721,24 +640,6 @@ class Shapes(Graph):
 
 HEADER_STRIP = " \t\n,;:"  # (template.js does the same)
 
-# What a file has, which a projection of the files may be made of
-# (`gracia:fileTemplate`):
-# the properties of a file, and `gracia:fileURI`, which a file does not have but is made
-# of its record and its name.
-FILE_SOURCES = frozenset(
-    {
-        uri.FILE_NAME,
-        uri.FILE_HASH,
-        uri.FILE_BYTE_SIZE,
-        uri.FILE_FORMAT,
-        uri.STATE,
-        G_NS.embargoUntil,
-        G_NS.expiresAt,
-        uri.FILE_URI,
-    }
-)
-
-
 # A property shape with `gracia:propertyTemplate ("{} {}" schema:givenName
 # schema:familyName)` says that the property is made of the others: the text, with each
 # {} replaced by the value of the next property of the list, and trimmed. [ ... ] is
@@ -749,38 +650,6 @@ FILE_SOURCES = frozenset(
 # is left alone.
 
 Piece = tuple  # ("text", str) | ("source", index) | ("optional", (Piece, ...))
-
-
-@dataclass(frozen=True)
-class FileField:
-    """A property of a projected node, made of what a file has: the template (its target
-    is the property, its sources are those of the file), the datatype of the value
-    (None: plain text) and whether it is the one that finds the node: the uri of the
-    file."""
-
-    template: PropertyTemplate
-    datatype: str | None = None
-    key: bool = False
-
-
-@dataclass(frozen=True)
-class FileProjection:
-    """How the files of a record are put in its resource (`gracia:fileProjection` on a
-    property shape): a node for each file, which is of the class of the shape of the
-    property and has its properties made of the file (`gracia:fileTemplate` on the
-    property shapes of that shape). The files are projected only when they are public,
-    and when they are of the shape that `gracia:appliesTo` says, if it does."""
-
-    chain: tuple[str, ...]  # the properties from the record to the node that has it
-    classes: tuple[str, ...]  # the class of each node of the chain, but the first
-    property: str  # the property that has the projected nodes
-    node_class: str
-    fields: tuple[FileField, ...]
-    applies: object | None = None  # the shape of the files (a term of the graph)
-
-    @property
-    def key(self) -> FileField:
-        return next(field for field in self.fields if field.key)
 
 
 @dataclass(frozen=True)

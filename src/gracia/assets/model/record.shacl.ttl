@@ -23,7 +23,8 @@ gracia:RecordShape a sh:NodeShape ;
         [ sh:path gracia:resource ; sh:name "Content" ; sh:order 3 ;
           sh:nodeKind sh:BlankNode ; sh:minCount 1 ; sh:maxCount 1 ] ,
         [ sh:path gracia:hasFile ; sh:name "Files" ; sh:order 3.5 ;
-          sh:nodeKind sh:BlankNode ; sh:node gracia:FileShape ] ,
+          sh:nodeKind sh:BlankNode ; sh:node gracia:FileShape ;
+          dash:editor gracia:FileBlankNodeWidget ] ,  # its x marks a file as deleted, it does not take it away
         [ sh:path gracia:is_published ; sh:name "Published" ; sh:order 4 ;
           sh:description "Whether the record is published" ;
           sh:datatype xsd:boolean ; sh:maxCount 1 ] ,
@@ -58,4 +59,16 @@ gracia:FileShape a sh:NodeShape ;
         [ sh:path gracia:embargoUntil ; sh:name "Embargo until" ; sh:order 6 ;
           sh:datatype xsd:date ; sh:maxCount 1 ] ,
         [ sh:path gracia:expiresAt ; sh:name "Expires at" ; sh:order 7 ;
-          sh:datatype xsd:date ; sh:maxCount 1 ] .
+          sh:datatype xsd:date ; sh:maxCount 1 ] ,
+        [ sh:path gracia:createdAt ; sh:name "Created" ; sh:order 8 ;
+          sh:description "When the file was added: made when its hash is first there" ;
+          sh:datatype xsd:dateTime ; sh:maxCount 1 ;
+          dash:editor gracia:HiddenInputWidget ] ,
+        [ sh:path gracia:deletedAt ; sh:name "Deleted" ; sh:order 9 ;
+          sh:description "When the file was marked deleted: a file that has it is deleted (the form greys it out, with an Undelete button; it is served as gone)" ;
+          sh:datatype xsd:dateTime ; sh:maxCount 1 ;
+          dash:editor gracia:HiddenInputWidget ] ,
+        [ sh:path gracia:fileRedirectLocation ; sh:name "Redirect to" ; sh:order 10 ;
+          sh:description "Where a deleted file refers to: a file of the record, or an address" ;
+          sh:nodeKind sh:IRI ; sh:maxCount 1 ;
+          dash:editor gracia:HiddenInputWidget ] .

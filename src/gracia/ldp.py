@@ -39,6 +39,7 @@ from gracia import uri
 from gracia.files import (
     FILE_URI_PREFIX,
     File,
+    deleted_at,
     encoded_name,
     file_nodes,
     listed_files,
@@ -70,6 +71,9 @@ SCHEMA = "https://schema.org/"
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
 MAIN_ENTITY = ox.NamedNode(SCHEMA + "mainEntity")
 LDP = "http://www.w3.org/ns/ldp#"
+ACTIVITY_STREAMS = "https://www.w3.org/ns/activitystreams#"
+DCTERMS = "http://purl.org/dc/terms/"
+XSD = "http://www.w3.org/2001/XMLSchema#"
 GRACIA = "https://gracia.pub/ns/"
 PROBLEM_JSON = "application/problem+json"
 REPORT_REFERRERS = 100  # the records that point at a record that the report names
@@ -264,6 +268,63 @@ def stored_file_uri(term, sources: list[str]):
             name = unquote(term.value[len(start) :])
             return ox.NamedNode(FILE_URI_PREFIX + encoded_name(name))
     return term
+
+
+def source_address(request, record, target: str) -> str:
+    """An address that a record keeps, as it is at the source uri of the record: the uri
+    of a file of the record (`file:files/<name>`) is the address of the file below the
+    source; anything else is an address already."""
+    if target.startswith(FILE_URI_PREFIX):
+        name = unquote(target[len(FILE_URI_PREFIX) :])
+        return request.resource_url(record, "files", name)
+    return target
+
+
+def tombstone(request, file, deleted: str, redirect: str | None = None):
+    """The answer to a GET of a file that is deleted: 410 Gone, or, when it says where
+    it went (`gracia:fileRedirectLocation`), 301 Moved Permanently with the Location,
+    and in both a tombstone of the file: an `as:Tombstone` with the time it was deleted
+    and, if it went somewhere, `dcterms:isReplacedBy` (written as the request asks,
+    Turtle if it does not care). The addresses are those of the source, not what the
+    record keeps."""
+    media_type, fmt = negotiate(request)
+    home = ox.DefaultGraph()
+    subject = ox.NamedNode(request.resource_url(file.__parent__, file.name))
+    quads = [
+        ox.Quad(
+            subject,
+            ox.NamedNode(uri.RDF_TYPE),
+            ox.NamedNode(ACTIVITY_STREAMS + "Tombstone"),
+            home,
+        ),
+        ox.Quad(
+            subject,
+            ox.NamedNode(ACTIVITY_STREAMS + "deleted"),
+            ox.Literal(deleted, datatype=ox.NamedNode(XSD + "dateTime")),
+            home,
+        ),
+    ]
+    response = request.response
+    response.status_int = 410
+    if redirect:
+        target = source_address(request, file.record, redirect)
+        quads.append(
+            ox.Quad(
+                subject,
+                ox.NamedNode(DCTERMS + "isReplacedBy"),
+                ox.NamedNode(target),
+                home,
+            )
+        )
+        response.status_int = 301
+        response.headers["Location"] = target
+    add_headers(request)
+    response.cache_control = "private, no-cache"
+    response.content_type = media_type
+    response.charset = "utf-8"
+    prefixes = {"as": ACTIVITY_STREAMS, "dcterms": DCTERMS, "xsd": XSD}
+    response.text = Graph(ox.Dataset(quads)).serialize(fmt, prefixes)
+    return response
 
 
 def validation_report(errors, names: dict[str, str]) -> Graph:
@@ -1139,11 +1200,13 @@ class FilesContainerView(RDFSourceView):
         """The files that this person may read, by name: the address, the hash, the
         size and the format of each (what the record says of it) and its name. A file
         that is Private is not for everyone: it is not listed for who may not view
-        it."""
+        it. One that is deleted is not listed at all."""
         container, request = self.context, self.request
         graph = container.record.graph
         found = []
         for name, node in sorted(file_nodes(container.record).items()):
+            if deleted_at(container.record, node) is not None:
+                continue  # a deleted file is not in the container any more (it is gone)
             if not request.has_permission("view", File(container, name)):
                 continue
             digest = graph.value(node, uri.FILE_HASH)

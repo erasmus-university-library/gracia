@@ -50,7 +50,12 @@ from gracia import (
     static,
     uri,
 )
-from gracia.forms import Form, change_sequence, edit_address, fragment
+from gracia.forms import (
+    Form,
+    change_sequence,
+    edit_address,
+    fragment,
+)
 from gracia.graph import Graph, ParseError
 from gracia.interfaces import (
     IIndirectContainer,
@@ -537,6 +542,23 @@ class Record(Node):
                         node.title = shapes._value(nested, "name") or title
                     node.widget = deform.widget.MappingWidget(template="mapping_plain")
                     target = self.type if self.is_new else self
+                    sequence_widget = forms.BlankNodeWidget(
+                        url=(
+                            request.resource_url(target, "sequence")
+                            if request is not None
+                            else None
+                        ),
+                        min_len=lowest,
+                        max_len=highest,
+                    )
+                    if shapes.wants_file_nodes(prop):
+                        sequence_widget = forms.FileBlankNodeWidget(
+                            url=sequence_widget.url,
+                            min_len=lowest,
+                            max_len=highest,
+                        )
+                        # the node shows where the file refers to by itself
+                        node.widget = forms.FileMappingWidget(files.FILE_URI_PREFIX)
                     node = colander.SchemaNode(
                         colander.Sequence(),
                         node,
@@ -544,15 +566,7 @@ class Record(Node):
                         title=title,
                         missing=[],
                         validator=colander.Length(min=lowest or None, max=highest),
-                        widget=forms.BlankNodeWidget(
-                            url=(
-                                request.resource_url(target, "sequence")
-                                if request is not None
-                                else None
-                            ),
-                            min_len=lowest,
-                            max_len=highest,
-                        ),
+                        widget=sequence_widget,
                     )
                     node.oid = (
                         f"nodes-{forms.local_name(path)}"  # the same on every page
@@ -562,6 +576,9 @@ class Record(Node):
                         node.own_tab = True
             else:
                 node = forms.leaf_node(shapes, prop, path)
+                if node is not None and shapes.wants_file_reference(prop):
+                    # a file of the record, or an address: both are as good
+                    node.widget = forms.FileReferenceWidget(files.FILE_URI_PREFIX)
                 if node is None and shapes.is_list(prop):
                     target = self.type if self.is_new else self
                     node = forms.list_node(
@@ -926,6 +943,9 @@ class Record(Node):
                     )
 
         write(self.edit_schema().children, data, _N(self.uri))
+        files.stamp_files(
+            self.graph, self.uri
+        )  # the times of the files, by the clock here
 
     def validate_form(self) -> list[str]:
         found = self.type.shacl_shape(include_record_shape=False)
@@ -1020,6 +1040,7 @@ class Record(Node):
 
     def save(self) -> None:
         store = self.store
+        files.stamp_files(self.graph, self.uri)  # (a file that came in some other way)
         store.put_multi(self.graph)
         self.__name__ = store.current_slug(self.uri) or self.uri.rsplit(":", 1)[1]
         if self.type.slug == "type":  # a type was made or changed: its roles are new

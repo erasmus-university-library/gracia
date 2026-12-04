@@ -2,7 +2,7 @@
 // place to drop the file on, which is a button as a whole (and, once there is a file, its
 // name and the View button). A file that is dropped
 // on it, or chosen with it, is uploaded at once with the tus protocol (tus-js-client; the
-// server is gracia.tus), in chunks of 40 MB, each with its SHA-512, and resumed after a
+// server is gracia.tus), in chunks of the most that the server takes (gracia.tus.max_chunk_size, 60 MB), each with its SHA-512, and resumed after a
 // break. It waits on the server under its SHA-512: it does not belong to a record until the
 // form is saved. When the upload is complete the server says what the file is, and the
 // fields of the file in the form are filled in: its name (the one the server made of it,
@@ -112,12 +112,34 @@
   function fill(zone, info) {
     set(field(zone, "fileHash"), info.fileHash);
     // the name is what the server made of it; a file that replaces another keeps its name
-    if (!zone.querySelector(".file-upload-value").value) setName(zone, info.fileName);
+    if (!zone.querySelector(".file-upload-value").value) {
+      setName(zone, info.fileName);
+      // (a field that refers to a file that was made for it waits for this: file_reference.js)
+      zone.dispatchEvent(
+        new CustomEvent("gracia:file-named", { bubbles: true, detail: { name: info.fileName } }),
+      );
+    }
     set(field(zone, "fileByteSize"), info.fileByteSize);
     const shown = item(zone).querySelector(".file-size");
     if (shown) shown.value = humanSize(info.fileByteSize);
     set(field(zone, "fileFormat"), info.fileFormat);
     refresh(zone);
+  }
+
+  // A name that another file of the form has (also a file that is marked deleted: it is still a file
+  // of the record): a file of the same name is refused, here and not when the record is saved, where
+  // two nodes of a name cannot be told apart and a node is not taken away, only marked deleted. It is
+  // for a node that has no name yet: a file that replaces another keeps the name that it has.
+  function taken(zone, name) {
+    if (zone.querySelector(".file-upload-value").value) return false;
+    const form = zone.closest("form");
+    return Array.from(form.querySelectorAll(".file-upload-value")).some(
+      (other) => other !== zone.querySelector(".file-upload-value") && other.value === name,
+    );
+  }
+
+  function refuse(zone, name) {
+    show(zone, name + ": the record has a file of this name already, and it is not uploaded", true);
   }
 
   function show(zone, text, failed) {
@@ -128,6 +150,7 @@
 
   function upload(zone, file) {
     if (zone.sender) zone.sender.abort(true); // one file for a field: this one replaces it
+    if (taken(zone, file.name)) return refuse(zone, file.name); // (the name as it is: not yet made a name of)
     const progress = zone.querySelector(".progress");
     const bar = progress.querySelector(".progress-bar");
     progress.classList.remove("d-none");
@@ -157,9 +180,14 @@
             credentials: "same-origin",
           });
           if (!answer.ok) throw new Error(answer.status + " " + answer.statusText);
+          const info = await answer.json();
+          if (taken(zone, info.fileName)) { // the name that the server made of it
+            bar.classList.add("bg-danger");
+            return refuse(zone, info.fileName);
+          }
           // where the file waits to be looked at, until the record that has it is saved
           zone.querySelector(".file-upload-view").href = sender.url + "/content?inline=1";
-          fill(zone, await answer.json());
+          fill(zone, info);
           bar.classList.add("bg-success");
           show(zone, file.name + ": uploaded, it is saved with the record");
         } catch (error) {

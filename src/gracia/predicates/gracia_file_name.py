@@ -3,7 +3,7 @@ from urllib.parse import quote
 import colander
 import deform.widget
 
-from gracia import projection, static, tus, uri
+from gracia import static, tus, uri
 from gracia.files import listed_files
 from gracia.predicates import Predicate
 
@@ -27,9 +27,18 @@ class FileUploadWidget(deform.widget.TextInputWidget):
     template = "file_upload"
     readonly_template = "file_upload"
 
-    def __init__(self, url: str, files: str = "", saved: dict | None = None, **kw):
+    def __init__(
+        self,
+        url: str,
+        files: str = "",
+        saved: dict | None = None,
+        chunk_size: int = 0,
+        **kw,
+    ):
         super().__init__(**kw)
         self.url = url
+        # what the script sends in a request: the most that the server takes of a chunk
+        self.chunk_size = chunk_size or tus.limits({}).max_chunk
         # the files that the record has: the address of them, and the hash of each by
         # its name, to open a file that is saved (a file that was only uploaded is
         # opened where it waits, the script says where)
@@ -56,7 +65,7 @@ class FileUploadWidget(deform.widget.TextInputWidget):
             "",
         )
         kw.setdefault("url", self.url)
-        kw.setdefault("chunk_size", tus.CHUNK_SIZE)
+        kw.setdefault("chunk_size", self.chunk_size)
         kw.setdefault("uploaded", uploaded)
         # a file that is saved is the one that the record has under this name; one that
         # is only uploaded is not offered to be replaced until the record is saved
@@ -74,17 +83,10 @@ class FileUploadWidget(deform.widget.TextInputWidget):
 
 
 class FileNamePredicate(Predicate):
-    """`gracia:fileName`: the field of a file that is uploaded (`FileUploadWidget`), and
-    the place of the hook that puts the files in the resource of the record: it is for
-    every type (the record shape has the files), and does what the shapes of the type
-    say with `gracia:fileProjection` (`gracia.projection`), which is nothing when they
-    say none."""
+    """`gracia:fileName`: the field of a file that is uploaded (`FileUploadWidget`);
+    it is for every type (the record shape has the files)."""
 
     uri = uri.FILE_NAME
-
-    def on_write_sql(self, context) -> list[str]:
-        shapes, shape = context.type.shacl_shape()
-        return projection.statements(context, shapes, shapes.file_projections(shape))
 
     def schema_node(self, record, request, schema_node=None):
         if schema_node is None or request is None:
@@ -95,5 +97,10 @@ class FileNamePredicate(Predicate):
             files = request.resource_url(record, "files").rstrip("/")
             for name, algorithm, digest in listed_files(record.graph, record.uri):
                 saved[name] = f"{algorithm}:{digest}" if algorithm else digest
-        schema_node.widget = FileUploadWidget(url, files, saved)
+        schema_node.widget = FileUploadWidget(
+            url,
+            files,
+            saved,
+            tus.limits(request.registry.settings).max_chunk,
+        )
         return schema_node

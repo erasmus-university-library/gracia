@@ -5,6 +5,7 @@ import logging
 import shutil
 import tempfile
 import threading
+import unittest
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,13 +20,21 @@ from pyramid.registry import Registry
 from test_edit import EditCase, basic
 from tusclient.client import TusClient
 
-from gracia import uri
+from gracia import tus, uri
 from gracia.change_events import ChangeEventsWorker
-from gracia.files import BoundedTarSlice, FileView, SliceIter, logical_path
+from gracia.files import (
+    BoundedTarSlice,
+    FileView,
+    SliceIter,
+    is_datetime,
+    logical_path,
+    stamp_files,
+)
 from gracia.main import make_config
 from gracia.ocfl import OcflTarStore, repository_root
 from gracia.predicates.gracia_file_byte_size import human_size
 from gracia.presets.minimal import MinimalPreset
+from gracia.shacl import Shapes
 
 PDF = b"%PDF-1.7 not really a pdf " * 50000  # more than one chunk of a megabyte
 FILES = "/test_repo/person/1/files"
@@ -49,6 +58,7 @@ class FilesCase(EditCase):
             "gracia.uploads_dir": str(self.uploads),
             "gracia.staging_dir": str(self.staging),
             "gracia.storage_dir": str(self.storage),
+            "gracia.tus.min_chunk_size": "100K",
         }
 
     def files_of(self, record="rec:person:1"):
@@ -476,7 +486,69 @@ class TusTest(FilesCase):
         self.addCleanup(server.close)
         return f"http://127.0.0.1:{server.effective_port}"
 
+    def test_the_sizes_of_an_upload_and_of_its_chunks_are_limited(self):
+        self.settings = {
+            **self.settings,
+            "gracia.max_upload_size": "2K",
+            "gracia.tus.min_chunk_size": "100",
+            "gracia.tus.max_chunk_size": "500",
+        }
+        host = self.serve()
+        url = host + UPLOADS
+        base = {**self.admin, "Tus-Resumable": "1.0.0"}
+        named = {"Upload-Metadata": "filename " + base64.b64encode(b"a.txt").decode()}
+        self.assertEqual(requests.options(url).headers["Tus-Max-Size"], str(2 * 1024))
+        too_big = requests.post(url, headers={**base, "Upload-Length": "2049"})
+        self.assertEqual(too_big.status_code, 413)
+        made = requests.post(url, headers={**base, **named, "Upload-Length": "1000"})
+        self.assertEqual(made.status_code, 201)
+        location = made.headers["Location"]
+        patch = {
+            **base,
+            "Content-Type": "application/offset+octet-stream",
+            "Upload-Offset": "0",
+        }
+        # a chunk of the most is taken, more is not, and less than the least is not
+        # unless it is what is left
+        big = requests.patch(location, data=b"x" * 501, headers=patch)
+        self.assertEqual(big.status_code, 413)
+        small = requests.patch(location, data=b"x" * 99, headers=patch)
+        self.assertEqual(small.status_code, 400)
+        self.assertEqual(
+            requests.head(location, headers=base).headers["Upload-Offset"], "0"
+        )
+        for offset in (0, 500):
+            ok = requests.patch(
+                location,
+                data=b"x" * 500,
+                headers={**patch, "Upload-Offset": str(offset)},
+            )
+            self.assertEqual(ok.status_code, 204)
+        last = requests.post(url, headers={**base, **named, "Upload-Length": "550"})
+        first = requests.patch(last.headers["Location"], data=b"y" * 500, headers=patch)
+        self.assertEqual(first.status_code, 204)
+        end = requests.patch(
+            last.headers["Location"],
+            data=b"y" * 50,  # less than the least, but what is left
+            headers={**patch, "Upload-Offset": "500"},
+        )
+        self.assertEqual(end.status_code, 204)
+
+    def test_chunk_sizes_that_do_not_go_together_stop_the_start(self):
+        for bad in (
+            {"gracia.tus.min_chunk_size": "10M", "gracia.tus.max_chunk_size": "1M"},
+            {"gracia.tus.max_chunk_size": "100M"},  # more than a request is
+            {"gracia.max_upload_size": "lots"},
+        ):
+            with self.assertRaises(ValueError):
+                tus.limits(bad)
+        self.assertEqual(
+            tus.limits({}),
+            tus.Limits(2 * 1024**3, 5 * 1024**2, 60 * 1024**2),
+        )
+
     def test_a_file_is_uploaded_in_chunks_resumed_checked_and_ended_with_tus(self):
+        self.settings = {**self.settings, "gracia.tus.min_chunk_size": "1"}
         host = self.serve()
         url = host + UPLOADS  # a file that no record has yet: the form that adds one
         client = TusClient(url, headers=self.admin)
@@ -807,7 +879,7 @@ class FileFormTest(FilesCase):
             added = web.post(where, pairs, headers=self.admin)
             zone = added.html.select_one(".file-upload")
             self.assertTrue(zone["data-upload-url"].endswith(UPLOADS), path)
-            self.assertEqual(zone["data-chunk-size"], str(40 * 1024 * 1024))
+            self.assertEqual(zone["data-chunk-size"], str(60 * 1024 * 1024))
             # until there is a file only the place to drop one on is shown: the name is
             # there, hidden, and has nothing yet
             self.assertEqual(zone["data-state"], "empty")
@@ -913,6 +985,24 @@ class FileFormTest(FilesCase):
         view = zone.select_one("a.file-upload-view")
         self.assertNotIn("hidden", view.attrs)
         self.assertTrue(view["href"].endswith(f"/{slug}/files/new.txt?inline=1"))
+        # the x of a file marks it deleted (a hidden deletedAt, an Undelete button over the node
+        # and where it refers to, which is shown there and sent once), it does not ask the server
+        # to take the node away (that is a button of the scripts)
+        delete = node.select_one(":scope > button.file-delete")
+        self.assertNotIn("hx-post", delete.attrs)
+        self.assertIn("hx-post", node.select_one(":scope > button.file-remove").attrs)
+        self.assertEqual(
+            [i["type"] for i in node.select("input[name=deletedAt]")], ["hidden"]
+        )
+        self.assertNotIn("file-deleted", node["class"])
+        self.assertIn("hidden", node.select_one(".file-node-overlay").attrs)
+        self.assertEqual(node.select_one(".file-undelete").text.strip(), "Undelete")
+        self.assertEqual(node.select_one(".file-purge").text.strip(), "Purge File")
+        redirect = node.select(
+            ".file-node-overlay .file-reference input[name=fileRedirectLocation]"
+        )
+        self.assertEqual(len(redirect), 1)
+        self.assertEqual(len(node.select("input[name=fileRedirectLocation]")), 1)
         count = page.html.select_one(".tab-count")
         self.assertEqual(count.text, "(1)")
         self.assertEqual(count["data-count-of"], "nodes-hasFile")
@@ -992,7 +1082,12 @@ class FileFormTest(FilesCase):
         self.assertIn("a/b.txt", slash.text)
 
     def test_a_file_in_one_request_is_no_bigger_than_the_limit_of_a_request(self):
-        self.settings = {**self.settings, "gracia.max_request_body_size": "1K"}
+        self.settings = {
+            **self.settings,
+            "gracia.max_request_body_size": "1K",
+            "gracia.tus.max_chunk_size": "1K",
+            "gracia.tus.min_chunk_size": "1K",
+        }
         web = self.client()
         small = web.post(
             FILES, b"x" * 1024, headers={**self.admin, **disposition("s.txt")}
@@ -1162,6 +1257,8 @@ class FileFormTest(FilesCase):
 
 
 LDP = "http://www.w3.org/ns/ldp#"
+AS = "https://www.w3.org/ns/activitystreams#"
+DCTERMS = "http://purl.org/dc/terms/"
 
 
 class FilesLdpTest(FilesCase):
@@ -1346,3 +1443,131 @@ class FilesLdpTest(FilesCase):
         self.assertEqual(contains, {container + "b.txt"})
         with self.assertNoLogs("gracia.change_events", logging.ERROR):
             self.worker().process_pending("test_repo")
+
+    def change(self, name: str, **edits):
+        """What the record says of a file, changed directly: a predicate (by its name in
+        `uri`) and the term it gets, or None to take it away. The times that the server
+        makes are made, as a save does."""
+        with self.application.new_store("test_repo") as store:
+            graph = store.get("rec:person:1")
+            node = next(
+                n
+                for n in graph.objects("rec:person:1", uri.HAS_FILE)
+                if graph.value(n, uri.FILE_NAME).value == name
+            )
+            for predicate, term in edits.items():
+                graph.replace(node, getattr(uri, predicate), term)
+            stamp_files(graph, "rec:person:1")
+            store.put_multi(graph)
+
+    def test_a_deleted_file_is_gone_or_has_moved_and_an_embargoed_one_is_forbidden(
+        self,
+    ):
+        web = self.client()
+        turtle = {"Accept": "text/turtle"}
+        self.make(web, "a.txt", b"alpha", "Public")
+        self.make(web, "b.txt", b"bravo", "Public")
+        web.follow = False  # a 301 is what is asked about
+        files = "/test_repo/person/ada/files"
+        base = "http://localhost" + files
+        # the time that a file was added is made when it has a hash
+        stamped = self.files_of()["a.txt"][uri.FILE_CREATED_AT]
+        self.assertTrue(is_datetime(stamped.value))
+        self.assertEqual(
+            stamped.datatype.value, "http://www.w3.org/2001/XMLSchema#dateTime"
+        )
+
+        # a file that is deleted: what the form says ("now") becomes the time here, and
+        # the file is gone, with a tombstone, and no longer in the container
+        self.change("a.txt", DELETED_AT=Literal("now"))
+        deleted = self.files_of()["a.txt"][uri.DELETED_AT]
+        self.assertTrue(is_datetime(deleted.value))
+        self.assertNotEqual(deleted.value, "now")
+        gone = web.get(files + "/a.txt", headers=turtle, expect_errors=True)
+        self.assertEqual(gone.status_int, 410)
+        self.assertTrue(gone.headers["Content-Type"].startswith("text/turtle"))
+        found = self.triples(gone)
+        tombstone = base + "/a.txt"
+        self.assertIn((tombstone, uri.RDF_TYPE, AS + "Tombstone"), found)
+        self.assertIn((tombstone, AS + "deleted", deleted.value), found)
+        self.assertEqual({p for _s, p, _o in found if "isReplacedBy" in p}, set())
+        listed = web.get(files + "/", headers={**self.admin, **turtle})
+        contains = {o for s, p, o in self.triples(listed) if p == LDP + "contains"}
+        self.assertEqual(contains, {base + "/b.txt"})
+        self.assertEqual(
+            web.get(files + "/b.txt", headers=self.admin).body, b"bravo"
+        )  # the others are as they were
+
+        # a deleted file that says where it went: moved for good, to the address of
+        # the source (a file of the record is stored as `file:files/<name>`)
+        self.change("a.txt", FILE_REDIRECT_LOCATION=NamedNode("file:files/b.txt"))
+        moved = web.get(files + "/a.txt", headers=turtle, expect_errors=True)
+        self.assertEqual(moved.status_int, 301)
+        self.assertEqual(moved.headers["Location"], base + "/b.txt")
+        self.assertIn(
+            (tombstone, DCTERMS + "isReplacedBy", base + "/b.txt"), self.triples(moved)
+        )
+        self.change("a.txt", FILE_REDIRECT_LOCATION=NamedNode("https://example.org/a"))
+        elsewhere = web.get(files + "/a.txt", headers=turtle, expect_errors=True)
+        self.assertEqual(elsewhere.headers["Location"], "https://example.org/a")
+        # what is not for someone to view is not said to them to be gone
+        self.change("a.txt", STATE=Literal("Private"))
+        self.assertIn(
+            web.get(files + "/a.txt", expect_errors=True).status_int, (401, 403)
+        )
+        self.change("a.txt", STATE=Literal("Public"), DELETED_AT=None)  # taken back
+        self.assertEqual(web.get(files + "/a.txt", headers=self.admin).body, b"alpha")
+
+        # an embargo that is still to end: forbidden to all but editors, and when to
+        # come back is an HTTP-date; the file stays in the container
+        self.change(
+            "b.txt",
+            STATE=Literal("Embargoed"),
+            EMBARGO_UNTIL=Literal(
+                "2999-01-01",
+                datatype=NamedNode("http://www.w3.org/2001/XMLSchema#date"),
+            ),
+        )
+        refused = web.get(files + "/b.txt", expect_errors=True)
+        self.assertEqual(refused.status_int, 403)
+        self.assertEqual(
+            refused.headers["Retry-After"], "Tue, 01 Jan 2999 00:00:00 GMT"
+        )
+        self.assertEqual(refused.json["error"], "embargoed")
+        self.assertEqual(web.get(files + "/b.txt", headers=self.editor).body, b"bravo")
+        listed = web.get(files + "/", headers=turtle)
+        contains = {o for s, p, o in self.triples(listed) if p == LDP + "contains"}
+        self.assertIn(base + "/b.txt", contains)
+
+
+class FileEditorShapesTest(unittest.TestCase):
+    ASSETS = Path(__file__).parent.parent / "src" / "gracia" / "assets"
+
+    def test_the_shapes_say_which_fields_refer_to_a_file_and_which_are_hidden(self):
+        record = Shapes.parse(
+            (self.ASSETS / "model" / "record.shacl.ttl").read_text(), "turtle"
+        )
+        work = Shapes.parse(
+            (self.ASSETS / "shacl" / "work-schemaorg-01.ttl").read_text(), "turtle"
+        )
+        # the files of a record are the nodes that mark a file deleted, and the two new
+        # predicates of a file are hidden fields
+        shape = NamedNode(uri.RECORD_SHAPE)
+        (has_file,) = [
+            p for path, p in record.properties(shape) if path == uri.HAS_FILE
+        ]
+        self.assertTrue(record.wants_file_nodes(has_file))
+        hidden = {
+            path: record.wants_hidden_input(p)
+            for path, p in record.properties(record.nested_shape(has_file))
+        }
+        self.assertTrue(hidden[uri.DELETED_AT])
+        self.assertTrue(hidden[uri.FILE_REDIRECT_LOCATION])
+        self.assertFalse(hidden[uri.FILE_NAME])
+        # the content URL of a media object refers to a file, its other fields are plain
+        media = NamedNode("http://example.org/shapes#MediaObjectShape")
+        refers = {
+            path: work.wants_file_reference(p) for path, p in work.properties(media)
+        }
+        self.assertTrue(refers["https://schema.org/contentUrl"])
+        self.assertEqual(sum(refers.values()), 1)

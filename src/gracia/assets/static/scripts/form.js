@@ -8,13 +8,18 @@
 (function () {
   // A tab that is a sequence of nodes (the files of a record) says how many it has,
   // (n): the server writes it, and this keeps it as nodes are added and taken away.
-  document.addEventListener("htmx:afterSettle", () => {
+  // (a node marked deleted, a file, is not counted: file_node.js says so with a change of its field)
+  function recount() {
     for (const count of document.querySelectorAll("[data-count-of]")) {
       const root = document.getElementById(count.dataset.countOf);
       if (!root) continue;
-      const nodes = root.querySelectorAll(":scope > .accordion > .blank-node");
+      const nodes = root.querySelectorAll(":scope > .accordion > .blank-node:not(.file-deleted)");
       count.textContent = "(" + nodes.length + ")";
     }
+  }
+  document.addEventListener("htmx:afterSettle", recount);
+  document.addEventListener("change", (event) => {
+    if (event.target.matches && event.target.matches('input[name="deletedAt"]')) recount();
   });
 
   document.addEventListener("htmx:afterSettle", () => {

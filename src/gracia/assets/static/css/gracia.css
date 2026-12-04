@@ -335,3 +335,26 @@ body > header {
 .file-upload-drop:hover, .file-upload-drop:focus-visible { border-color: var(--bs-primary); }
 .file-upload-drop.dragover { border-color: var(--bs-primary); background: var(--bs-primary-bg-subtle); }
 .file-upload .progress { height: .4rem; }
+
+/* A file of the form that is edited in a dialog (scripts/file_reference.js): its node is moved there, so
+   it is shown as a form: no bar to open, and no x (the file is not taken away there) */
+.file-editor .accordion-button, .file-editor .bar-remove { display: none; }
+.file-editor .accordion-item { border: 0; }
+
+/* the node of a file (templates/deform/blank_node.pt, forms.FileBlankNodeWidget): when it is marked
+   deleted its fields are greyed out and blurred under an overlay that has the one control, Undelete,
+   and where the file refers to; the bar says "deleted" */
+/* flow-root: the margin of the last field stays inside, or the overlay would end above it */
+.file-node { position: relative; display: flow-root; }
+.file-deleted-badge { display: none; }
+.file-deleted .file-deleted-badge { display: inline-block; }
+.file-deleted .file-node-fields { filter: grayscale(1) blur(2px); opacity: .6; user-select: none; }
+.file-node-overlay {
+  /* over the padding of the body of the node too, up to its borders */
+  position: absolute; z-index: 3; padding: 1rem;
+  inset: calc(-1 * var(--bs-accordion-body-padding-y)) calc(-1 * var(--bs-accordion-body-padding-x));
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem;
+  background: rgba(var(--bs-secondary-bg-rgb), .55);
+}
+.file-node-overlay[hidden] { display: none; }
+.file-node-redirect { display: flex; flex-direction: column; align-items: center; width: min(36rem, 100%); }

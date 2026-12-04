@@ -334,6 +334,16 @@ def cmd_delete(args) -> int:
     return 0
 
 
+def cmd_maintenance(args) -> int:
+    from gracia import maintenance
+
+    cleaned = maintenance.run(_settings(args), args.max_age_hours)
+    print(f"removed {len(cleaned.removed)} directories of uploads")
+    for name, why in cleaned.failed.items():
+        print(f"gracia: could not remove {name}: {why}", file=sys.stderr)
+    return 1 if cleaned.failed else 0
+
+
 def cmd_sort(args) -> int:
     with _store(args) as store:
         rows = store.sort()
@@ -665,6 +675,19 @@ def cmd_jobs_create(args) -> int:
     return _make_job(args, spec)
 
 
+def cmd_jobs_cron(args) -> int:
+    from gracia.jobs.cron import DailyCron
+
+    with _jobs(args) as (application, db, directory, _settings):
+        cron = DailyCron(application.list_repositories())
+        ids = cron.run(
+            db, directory, _config_path(args), args.db, start=not args.no_start
+        )
+    for job_id in ids:
+        print(job_id)
+    return 0
+
+
 def cmd_jobs_validate(args) -> int:
     from gracia.jobs.job import ValidateJob
 
@@ -987,7 +1010,8 @@ def cmd_serve(args) -> int:
             f"({args.threads} threads)",
             flush=True,
         )
-        # the largest body of a request: a chunk of a tus upload is 40 MB, and a file
+        # the largest body of a request: a chunk of a tus upload is 60 MB at most, and a
+        # file
         # that is posted or put is no more than this
         limit = config.parse_size(
             settings.get("gracia.max_request_body_size") or config.MAX_REQUEST_BODY_SIZE
@@ -1040,6 +1064,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--triples", default="triples", help="triples table (default %(default)s)"
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser(
+        "maintenance",
+        help="upkeep of the application (call it once a day, next to `jobs cron`)",
+    )
+    p.add_argument(
+        "--max-age-hours",
+        type=float,
+        default=24,
+        help="uploads that were not touched for this long are removed "
+        "(default %(default)s)",
+    )
+    p.set_defaults(func=cmd_maintenance)
 
     p = sub.add_parser("import", help="load RDF files into the database")
     p.add_argument("files", nargs="+")
@@ -1191,6 +1228,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-start", action="store_true", help="only make it, do not start it"
     )
     q.set_defaults(func=cmd_jobs_create)
+    q = jsub.add_parser(
+        "cron",
+        help="start the jobs that are due (call it once a day, from cron or a timer)",
+    )
+    q.add_argument("when", choices=["daily"])
+    q.add_argument(
+        "--no-start", action="store_true", help="only make them, do not start them"
+    )
+    q.set_defaults(func=cmd_jobs_cron)
     q = jsub.add_parser(
         "validate", help="validate the records of a type against a schema file"
     )

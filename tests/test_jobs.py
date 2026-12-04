@@ -4,12 +4,13 @@ import signal
 from types import SimpleNamespace
 from unittest import mock
 
-from jobs_support import SCHEMAS, JobsCase, echo
+from jobs_support import SCHEMAS, Echo, JobsCase, echo
 from pyramid.exceptions import ConfigurationConflictError
 
 from gracia.jobs import job as jobs_job
 from gracia.jobs import runner
 from gracia.jobs import stage as stage_module
+from gracia.jobs.cron import DailyCron
 from gracia.jobs.db import NOW, JobsDb
 from gracia.jobs.job import Job, JobSpecError, validate_spec
 from gracia.jobs.runner import Snapshotter
@@ -795,6 +796,27 @@ class RewriteExportTest(JobsCase):
         )
         with self.application.new_store("test_repo") as store:
             self.assertRegex(store.etag_info("rec:person:1")[0], r"^[0-9a-f]{16}$")  # ty: ignore[not-subscriptable]
+
+    def test_the_daily_cron_makes_a_job_of_each_stage_that_is_scheduled_daily(self):
+        self.application.create_repository("other_repo")
+        cron = DailyCron(self.application.list_repositories())
+        self.assertNotIn(Echo, Stage.scheduled("daily"))
+        self.assertEqual(cron.specs(), [])
+        with mock.patch.object(Echo, "schedule", "daily"):
+            self.assertIn(Echo, Stage.scheduled("daily"))
+            specs = cron.specs()
+        self.assertEqual(
+            [(s["repo"], s["stages"][0]["stage"]) for s in specs],
+            [("other_repo", "Echo"), ("test_repo", "Echo")],  # one in each repository
+        )
+        with (
+            JobsDb(self.application) as db,
+            mock.patch.object(Echo, "schedule", "daily"),
+        ):
+            ids = cron.run(db, self.jobs_dir, start=False)
+            made = [db.get(job_id) for job_id in ids]
+        self.assertEqual(len(ids), len(specs))
+        self.assertTrue(all(job["state"] == "queued" for job in made))
 
 
 class WriteConflictTest(JobsCase):

@@ -25,16 +25,16 @@ import json
 import os
 import threading
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
+
+from gracia.utils import config as gracia_config
 
 VERSION = "1.0.0"
 EXTENSIONS = "creation,termination,checksum"
 CHECKSUM_ALGORITHMS = "sha512"
 OFFSET_CONTENT_TYPE = "application/offset+octet-stream"
 CHECKSUM_MISMATCH = "460 Checksum Mismatch"
-# what a client is told to send in a request: more would be more than the server takes
-# (waitress is set to 60 MB, see `gracia.max_request_body_size`)
-CHUNK_SIZE = 40 * 1024 * 1024
 INFO_NAME = "upload.json"
 READ_SIZE = 1024 * 1024
 HASHERS_KEPT = 256  # the most hashers of unfinished uploads that are kept
@@ -175,3 +175,47 @@ class UploadDir:
         if not data.exists():
             return 0
         return data.stat().st_size
+
+
+@dataclass(frozen=True)
+class Limits:
+    """What the settings say an upload may be: `gracia.max_upload_size` (all the chunks
+    together), `gracia.tus.min_chunk_size` and `gracia.tus.max_chunk_size` (a chunk,
+    that
+    is the body of one request: the last chunk of an upload may be less than the least).
+    A client is told to send chunks of the most."""
+
+    max_upload: int
+    min_chunk: int
+    max_chunk: int
+
+
+def limits(settings) -> Limits:
+    """The limits of the settings, with the defaults of `gracia.utils.config`.
+    ValueError
+    for a setting that is not a size, and for sizes that do not go together: the least
+    chunk is more than the most, or the most is more than the web server takes."""
+    found = {}
+    for key, name, default in (
+        ("gracia.max_upload_size", "max_upload", gracia_config.MAX_UPLOAD_SIZE),
+        ("gracia.tus.min_chunk_size", "min_chunk", gracia_config.TUS_MIN_CHUNK_SIZE),
+        ("gracia.tus.max_chunk_size", "max_chunk", gracia_config.TUS_MAX_CHUNK_SIZE),
+    ):
+        try:
+            found[name] = gracia_config.parse_size(settings.get(key) or default)
+        except ValueError as err:
+            raise ValueError(f"{key}: {err}") from None
+    if found["min_chunk"] > found["max_chunk"]:
+        raise ValueError(
+            "gracia.tus.min_chunk_size is more than gracia.tus.max_chunk_size"
+        )
+    body = gracia_config.parse_size(
+        settings.get("gracia.max_request_body_size")
+        or gracia_config.MAX_REQUEST_BODY_SIZE
+    )
+    if found["max_chunk"] > body:
+        raise ValueError(
+            "gracia.tus.max_chunk_size is more than gracia.max_request_body_size: "
+            "the web server would not take a chunk"
+        )
+    return Limits(**found)

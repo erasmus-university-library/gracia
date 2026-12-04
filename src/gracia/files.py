@@ -26,6 +26,7 @@ A record has `files` below it (`FilesContainer`) and a file of the record is bel
 """
 
 import contextlib
+import datetime
 import hashlib
 import json
 import os
@@ -34,6 +35,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 from email.message import Message
+from email.utils import format_datetime
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote
 
@@ -42,6 +44,7 @@ from pyramid.authorization import Allow, Authenticated, Deny, Everyone
 from pyramid.httpexceptions import (
     HTTPBadRequest,
     HTTPConflict,
+    HTTPException,
     HTTPForbidden,
     HTTPLocked,
     HTTPNotFound,
@@ -235,6 +238,76 @@ def form_file_problems(data: dict) -> list[str]:
     return problems
 
 
+XSD_DATETIME = ox.NamedNode("http://www.w3.org/2001/XMLSchema#dateTime")
+
+
+def now_stamp() -> str:
+    """The time as a file says it (UTC, to the second)."""
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def is_datetime(text: str) -> bool:
+    try:
+        datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+def stamp_files(graph, record: str) -> None:
+    """The times that the server makes of the files of a record: `gracia:createdAt` when
+    a file has a hash and no time yet, and `gracia:deletedAt` when what it has is not a
+    time (the form says "now": the clock is the server's, and what was said before is
+    kept). A file is deleted if it has a `gracia:deletedAt`."""
+    for node in graph.objects(record, uri.HAS_FILE):
+        has_hash = graph.value(node, uri.FILE_HASH) is not None
+        if has_hash and graph.value(node, uri.FILE_CREATED_AT) is None:
+            graph.replace(
+                node,
+                uri.FILE_CREATED_AT,
+                ox.Literal(now_stamp(), datatype=XSD_DATETIME),
+            )
+        deleted = graph.value(node, uri.DELETED_AT)
+        if deleted is not None and not is_datetime(deleted.value):
+            graph.replace(
+                node, uri.DELETED_AT, ox.Literal(now_stamp(), datatype=XSD_DATETIME)
+            )
+
+
+def deleted_at(record, node) -> str | None:
+    """When a file was marked deleted: none if it is not."""
+    found = record.graph.value(node, uri.DELETED_AT)
+    if found is None or not found.value.strip():
+        return None
+    return found.value
+
+
+def embargo_ends(record, node) -> datetime.datetime | None:
+    """When the embargo of a file ends (the start of the day of `gracia:embargoUntil`,
+    UTC), if it is embargoed and that is still to come."""
+    state = record.graph.value(node, uri.STATE)
+    until = record.graph.value(node, uri.EMBARGO_UNTIL)
+    if state is None or state.value != "Embargoed" or until is None:
+        return None
+    try:
+        day = datetime.date.fromisoformat(until.value.strip()[:10])
+    except ValueError:
+        return None
+    ends = datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.UTC)
+    if ends <= datetime.datetime.now(datetime.UTC):
+        return None
+    return ends
+
+
+def redirect_of(record, node) -> str | None:
+    """Where a deleted file went (`gracia:fileRedirectLocation`), as it is stored: the
+    uri of a file of the record, or an address."""
+    found = record.graph.value(node, uri.FILE_REDIRECT_LOCATION)
+    if found is None or not found.value.strip():
+        return None
+    return found.value.strip()
+
+
 def file_nodes(record) -> dict:
     """The blank nodes of the files of a record, by name."""
     found = {}
@@ -312,6 +385,10 @@ class File(Node):
         rules = FILE_ACLS[DEFAULT_STATE]
         if state is not None and state.value in FILE_ACLS:
             rules = FILE_ACLS[state.value]
+        if embargo_ends(self.record, self.node) is not None:
+            # everyone gets to the view, which answers 403 and when to come back
+            # (`FileView.download`): only editors get the content
+            rules = [(Allow, Everyone, "view")]
         return [*rules, NOT_FURTHER]
 
 
@@ -477,6 +554,9 @@ class FileView:
         served is the content that the record says the file has now. Ranges and
         conditional requests are answered (the ETag is the SHA-512)."""
         record, name = self.context.record, self.context.name
+        gone = self.refuse_download()
+        if gone is not None:
+            return gone
         digest = ""
         for found, algorithm, text in listed_files(record.graph, record.uri):
             if found == name and algorithm == "sha512":
@@ -510,6 +590,31 @@ class FileView:
             response = FileResponse(str(staged), content_type=content_type)
         self.add_file_links(response)
         return self.served(response, name, digest, content_type)
+
+    def refuse_download(self) -> Response | None:
+        """The answer to a GET of a file that is not to be had, if it is not: 403 and
+        `Retry-After` (an HTTP-date) while an embargo lasts, but for editors; for a file
+        that is deleted 410 Gone, or 301 Moved Permanently when it says where it went,
+        both with a tombstone (`gracia.ldp.tombstone`). What is not to be had is not
+        said to who may not view the file: that is for the permission."""
+        request, record, name = self.request, self.context.record, self.context.name
+        node = file_nodes(record)[name]
+        ends = embargo_ends(record, node)
+        if ends is not None and not request.has_permission("edit", self.context):
+            response = Response(
+                json.dumps({"error": "embargoed", "until": ends.date().isoformat()}),
+                status=403,
+                content_type="application/json",
+                charset="utf-8",
+            )
+            response.headers["Retry-After"] = format_datetime(ends, usegmt=True)
+            return response
+        deleted = deleted_at(record, node)
+        if deleted is None:
+            return None
+        from gracia import ldp  # (ldp has the files too)
+
+        return ldp.tombstone(request, self.context, deleted, redirect_of(record, node))
 
     @view_config(
         context=IUpload, name="content", request_method="GET", permission="view"
@@ -618,9 +723,7 @@ class FileView:
             "Tus-Extension": tus.EXTENSIONS,
             "Tus-Checksum-Algorithm": tus.CHECKSUM_ALGORITHMS,
         }
-        maximum = self.max_upload_size()
-        if maximum:
-            more["Tus-Max-Size"] = str(maximum)
+        more["Tus-Max-Size"] = str(self.limits().max_upload)
         return self.tus_response(204, **more)
 
     @view_config(
@@ -642,8 +745,8 @@ class FileView:
         if not length_text.isdigit():
             raise HTTPBadRequest("Upload-Length is needed: the number of bytes")
         length = int(length_text)
-        maximum = self.max_upload_size()
-        if maximum and length > maximum:
+        maximum = self.limits().max_upload
+        if length > maximum:
             raise HTTPRequestEntityTooLarge(f"an upload may be {maximum} bytes")
         try:
             metadata = tus.parse_metadata(headers.get("Upload-Metadata", ""))
@@ -792,11 +895,8 @@ class FileView:
     def upload_dir(self) -> tus.UploadDir:
         return self.context.directory
 
-    def max_upload_size(self) -> int | None:
-        text = self.request.registry.settings.get("gracia.max_upload_size")
-        if not text:
-            return None
-        return gracia_config.parse_size(text)
+    def limits(self) -> tus.Limits:
+        return tus.limits(self.request.registry.settings)
 
     def append(self, directory: tus.UploadDir, wanted: int, checksum) -> Response:
         """The chunk that is the body of the request, written to the end of the file of
@@ -806,9 +906,12 @@ class FileView:
         if wanted != current:
             raise HTTPConflict(f"the upload is at {current}, not at {wanted}")
         remaining = info["length"] - current
+        limits = self.limits()
         length = self.request.content_length
         if length is not None and length > remaining:
             raise HTTPRequestEntityTooLarge("more than the upload was said to be")
+        if length is not None:
+            self.check_chunk_size(length, limits, remaining)
         path = directory.data(info)
         hasher = tus.HASHERS.take(directory.id, path, current)
         chunk_hasher = hashlib.sha512()
@@ -818,6 +921,10 @@ class FileView:
                 for chunk in self.body_chunks():
                     if written + len(chunk) > remaining:
                         raise HTTPRequestEntityTooLarge("more than the upload is")
+                    if written + len(chunk) > limits.max_chunk:
+                        raise HTTPRequestEntityTooLarge(
+                            f"a chunk may be {limits.max_chunk} bytes"
+                        )
                     out.write(chunk)
                     hasher.update(chunk)
                     chunk_hasher.update(chunk)
@@ -828,6 +935,13 @@ class FileView:
             # what came before the break stays, and so does its hash
             tus.HASHERS.keep(directory.id, hasher, current + written)
             raise
+        if length is None:  # the body had no length to look at before
+            try:
+                self.check_chunk_size(written, limits, remaining)
+            except HTTPException:
+                os.truncate(path, current)
+                tus.HASHERS.drop(directory.id)
+                raise
         if checksum is not None and chunk_hasher.digest() != checksum:
             os.truncate(path, current)  # the chunk is not taken
             tus.HASHERS.drop(directory.id)
@@ -840,6 +954,17 @@ class FileView:
         else:
             tus.HASHERS.keep(directory.id, hasher, offset)
         return self.tus_response(204, **{"Upload-Offset": str(offset)})
+
+    @staticmethod
+    def check_chunk_size(size: int, limits: tus.Limits, remaining: int) -> None:
+        """A chunk is no more than the most and no less than the least, unless it is the
+        last: what is left of the upload."""
+        if size > limits.max_chunk:
+            raise HTTPRequestEntityTooLarge(f"a chunk may be {limits.max_chunk} bytes")
+        if size < limits.min_chunk and size != remaining:
+            raise HTTPBadRequest(
+                f"a chunk is {limits.min_chunk} bytes at least, unless it is the last"
+            )
 
     def finish_upload(self, directory: tus.UploadDir, info: dict, digest: str) -> None:
         """The last byte is there: the file waits in the staging directory under its

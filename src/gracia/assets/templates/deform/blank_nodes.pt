@@ -2,6 +2,7 @@
                  oid oid|field.oid;
                  url url|None;
                  focus_index focus_index|None;
+                 soft_delete soft_delete|False;
                  icon icon|getattr(field.schema, 'icon', None);
                  group group|oid;
                  path path|'';
@@ -28,6 +29,7 @@
                                                       target=oid,
                                                       icon=icon,
                                                       url=url,
+                                                      soft_delete=soft_delete,
                                                       path=path,
                                                       index=repeat.subfield.index,
                                                       opened=repeat.subfield.index == open_index,

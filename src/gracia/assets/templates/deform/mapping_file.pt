@@ -1,0 +1,33 @@
+<tal:def tal:define="errormsg errormsg|field.errormsg;
+                     item_template item_template|field.widget.item_template;
+                     stored cstruct if hasattr(cstruct, 'get') else {};
+                     deleted bool(stored.get('deletedAt'));
+                     redirect next((c for c in field.children if c.name == 'fileRedirectLocation'), None)"
+         i18n:domain="deform">
+  <!--! the fields of the node of a file (forms.FileMappingWidget), which is an item of the files of a
+       record. A node that is marked deleted is greyed out and blurred, and its fields are inert (they
+       do not take the focus or a click, and are still sent); the one control over it is Undelete, with
+       where the file refers to under it (file_node.js). The field of that is a hidden input, as its
+       shape says, so it is left out of the fields and shown by a FileReferenceWidget in the overlay;
+       it is in the mapping, so it is sent with the node. -->
+  <div tal:condition="errormsg" class="alert alert-danger py-1 mb-1">${errormsg}</div>
+  ${field.start_mapping()}
+  <div class="file-node">
+    <div class="file-node-fields" tal:attributes="inert 'inert' if deleted else None">
+      <div tal:repeat="child [c for c in field.children if c is not redirect]"
+           tal:replace="structure child.render_template(item_template)"></div>
+    </div>
+    <div class="file-node-overlay" tal:attributes="hidden None if deleted else 'hidden'">
+      <button type="button" class="btn btn-primary file-undelete">
+        <i class="bi bi-arrow-counterclockwise me-1" aria-hidden="true"></i>Undelete</button>
+      <div class="file-node-redirect" tal:condition="redirect is not None">
+        <label class="form-label mb-1 text-center" for="${redirect.oid}">Redirect traffic to another file</label>
+        <div class="w-100"><span tal:replace="structure field.widget.reference.serialize(redirect, stored.get('fileRedirectLocation', ''))"/></div>
+      </div>
+      <button type="button" class="btn btn-outline-danger btn-sm file-purge"
+              title="Take this file out of the metadata of the record altogether">
+        <i class="bi bi-trash me-1" aria-hidden="true"></i>Purge File</button>
+    </div>
+  </div>
+  ${field.end_mapping()}
+</tal:def>

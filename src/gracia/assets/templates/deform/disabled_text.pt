@@ -1,0 +1,6 @@
+<!-- A field that is shown and not changed (forms.DisabledWidget): disabled, which is grey and has no
+     cursor in it, and, because a browser does not send a disabled field, a hidden one that has the value. -->
+<span tal:omit-tag="">
+  <input type="hidden" name="${field.name}" value="${cstruct}"/>
+  <input type="text" id="${field.oid}" class="form-control" value="${cstruct}" disabled="disabled"/>
+</span>

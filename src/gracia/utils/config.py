@@ -10,8 +10,15 @@ CACHE_SIZES = ("graphs", "docs", "etags", "slugs", "referencing")
 _UNITS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
 DEFAULT_FILE = "config.ini"
 # the most that waitress takes in one request (it takes a gigabyte): a chunk of a tus
-# upload is 40 MB (`gracia.tus.CHUNK_SIZE`), and a file posted to a record is no more
+# upload is 60 MB at most (`gracia.tus.max_chunk_size`), and a file posted to a
+# record is no more
 MAX_REQUEST_BODY_SIZE = "60M"
+# the most that an upload may be, all the chunks of a tus upload together
+MAX_UPLOAD_SIZE = "2G"
+# the least and the most that a chunk of a tus upload may be (the last chunk of an
+# upload may be less than the least)
+TUS_MIN_CHUNK_SIZE = "5M"
+TUS_MAX_CHUNK_SIZE = "60M"
 
 
 def read(path: str | Path | None) -> dict[str, str]:

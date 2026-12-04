@@ -7,6 +7,7 @@
                  opened opened|True;
                  autofocus autofocus|False;
                  removable removable|True;
+                 soft_delete soft_delete|False;
                  values cstruct.values() if hasattr(cstruct, 'values') else [];
                  summary next((v for v in values if isinstance(v, str) and v), None);
                  icon icon|None;
@@ -17,8 +18,10 @@
                  header getattr(field.schema, 'header', None);
                  addon getattr(field.schema, 'header_addon', None);
                  head_text header.render_names(fields) if header else None;
-                 addon_text addon.render_names(fields) if addon else None"
+                 addon_text addon.render_names(fields) if addon else None;
+                 deleted soft_delete and bool(stored.get('deletedAt'))"
      class="accordion-item blank-node"
+     tal:attributes="class 'accordion-item blank-node file-deleted' if deleted else 'accordion-item blank-node'"
      i18n:domain="deform">
   <!-- one blank node of a sequence (blank_nodes.pt): its bar (the summary) has the icon of
        the shape, the badge (gracia:headerAddOnTemplate) and the text (gracia:headerTemplate,
@@ -38,6 +41,7 @@
       <span class="bar-text flex-grow-1" tal:condition="header is not None"
             data-header-template="${header.as_json()}" data-fallback="${title}">${head_text or title}</span>
       <span class="bar-text flex-grow-1" tal:condition="header is None">${summary or title}</span>
+      <span class="badge text-bg-warning me-3 file-deleted-badge" tal:condition="soft_delete">deleted</span>
       <span class="badge text-bg-danger me-3" tal:condition="field.error">errors</span>
     </summary>
     <div class="accordion-body">
@@ -52,9 +56,21 @@
   <button type="button" class="bar-addon bar-remove"
           aria-label="Remove ${title} ${index + 1}"
           title="Remove (or the Delete key in the bar)"
-          tal:condition="url"
+          tal:condition="url and not soft_delete"
           tal:attributes="disabled None if removable else 'disabled'"
           hx-post="${url}" hx-include="closest form"
           hx-target="#${target}" hx-swap="outerHTML"
           hx-vals='{"sequence": "${path}", "action": "remove", "index": ${index}}'><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+  <!--! the x of a file: not a request to the server, file_node.js marks the node deleted -->
+  <button type="button" class="bar-addon bar-remove file-delete"
+          aria-label="Delete ${title} ${index + 1}"
+          title="Delete (or the Delete key in the bar)"
+          tal:condition="soft_delete"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+  <!--! what takes the node itself away, for the scripts that make a node and drop it again
+       (a file that was made and not uploaded, Delete file of the dialog) -->
+  <button type="button" class="file-remove" hidden="hidden" tabindex="-1" aria-hidden="true"
+          tal:condition="soft_delete and url"
+          hx-post="${url}" hx-include="closest form"
+          hx-target="#${target}" hx-swap="outerHTML"
+          hx-vals='{"sequence": "${path}", "action": "remove", "index": ${index}}'></button>
 </div>

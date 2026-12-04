@@ -309,14 +309,12 @@ ex:CreativeWorkShape a sh:NodeShape ;
         sh:message "schema:isPartOf must reference a valid Collection, Series/Periodical, PublicationVolume, or PublicationIssue."
     ] ;
 
-    # Attached files (PDFs, datasets, supplements): the public files of the record are
-    # here, made of the files of the record when it is written (gracia:fileProjection:
-    # see gracia.projection). A media object that has another content URL is left alone.
+    # Attached files (PDFs, datasets, supplements): a media object refers to a file of the
+    # record, or to an address, by its content URL.
     sh:property [
         sh:path schema:encoding ;
         sh:name "encoding" ;
         sh:order 24 ;
-        gracia:fileProjection [ ] ;
         sh:node ex:MediaObjectShape
     ] .
 
@@ -571,8 +569,7 @@ ex:MediaObjectShape a sh:NodeShape ;
     sh:name "Media object" ;
     sh:class schema:MediaObject ;
 
-    # (gracia:fileTemplate: what the node is made of when it is the node of a file of the
-    # record; gracia:fileURI is the uri of the file, which finds its node)
+    # the content URL refers to a file of the record, or to an address
     sh:property [
         sh:path schema:contentUrl ;
         sh:name "content URL" ;
@@ -580,32 +577,35 @@ ex:MediaObjectShape a sh:NodeShape ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:nodeKind sh:IRI ;
-        gracia:fileTemplate ( "{}" gracia:fileURI )
+        dash:editor gracia:FileReferenceWidget
     ] ;
     sh:property [
         sh:path schema:encodingFormat ;
         sh:name "encoding format" ;
         sh:order 3 ;
-        sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:datatype xsd:string ;
-        gracia:fileTemplate ( "{}" gracia:fileFormat )
+        sh:datatype xsd:string
     ] ;
     sh:property [
         sh:path schema:name ;
         sh:name "name" ;
         sh:order 1 ;
         sh:maxCount 1 ;
-        sh:datatype xsd:string ;
-        gracia:fileTemplate ( "{}" gracia:fileName )
+        sh:datatype xsd:string
     ] ;
     sh:property [
         sh:path schema:contentSize ;
         sh:name "content size" ;
         sh:order 4 ;
         sh:maxCount 1 ;
-        sh:datatype xsd:string ;
-        gracia:fileTemplate ( "{} B" gracia:fileByteSize )
+        sh:datatype xsd:string
+    ] ;
+    sh:property [
+        sh:path schema:conditionsOfAccess ;
+        sh:name "conditions of access" ;
+        sh:order 5 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string
     ] .
 
 # ============================================================================

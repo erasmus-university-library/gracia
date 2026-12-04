@@ -127,6 +127,9 @@ class Stage(JobTask):
     # a source: nothing comes before it, `plan` says how many batches there are
     first = False
     abstract = True  # a base class: not a stage a job can name
+    # when `gracia jobs cron` runs it by itself (`DailyCron`): "daily", or "" for never.
+    # Only a source can (a job starts with one)
+    schedule = ""
 
     @property
     def stages(self) -> list:
@@ -229,6 +232,16 @@ class Stage(JobTask):
             isinstance(found, type) and issubclass(found, Stage)
         ) or found.__dict__.get("abstract"):
             raise KeyError(name)
+        return found
+
+    @staticmethod
+    def scheduled(when: str) -> list[type[Stage]]:
+        """The sources that run by themselves at that time (`schedule`), by name."""
+        found = []
+        for name in Stage.known():
+            cls = Stage.named(name)
+            if cls.schedule == when and cls.first:
+                found.append(cls)
         return found
 
     @staticmethod

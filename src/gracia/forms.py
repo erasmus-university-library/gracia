@@ -141,6 +141,29 @@ class BlankNodeWidget(ButtonsWidget):
         return super().serialize(field, cstruct, **kw)
 
 
+# The blank nodes of the files of a record. The x of a node does not take it away: it
+# sets `gracia:deletedAt` (a hidden field of the node, "now" until it is saved), which
+# greys it out, with one Undelete button over it that empties it (scripts/file_node.js).
+# Over it
+# there is also where the file refers to (`gracia:fileRedirectLocation`), by a
+# FileReferenceWidget: the field itself is a hidden input, as its shape says, and the
+# node leaves it out of its fields and shows it there.
+class FileMappingWidget(deform.widget.MappingWidget):
+    template = "mapping_file"
+
+    def __init__(self, prefix: str, **kw):
+        super().__init__(**kw)
+        self.reference = FileReferenceWidget(prefix)
+
+
+class FileBlankNodeWidget(BlankNodeWidget):
+    def serialize(self, field, cstruct, **kw):
+        static.file_node_js.need()
+        static.bootstrap_icons_css.need()
+        kw.setdefault("soft_delete", True)
+        return super().serialize(field, cstruct, **kw)
+
+
 # The sequence of blank nodes at `path` (the names from the form down, joined by
 # `/`) of a form that was posted (`controls`, not validated: what was typed is what
 # is shown), with one more empty item (`action` "add") or without the item at
@@ -246,6 +269,31 @@ class URISelectWidget(deform.widget.SelectWidget):
 
 class ReadOnlyWidget(deform.widget.TextInputWidget):
     template = "readonly_text"
+
+
+# The uri that a node refers to a file by (the `schema:contentUrl` of a media object): a
+# text, which is the uri of one of the files of the record (`prefix` and the name: the
+# script offers them, those of the form as it is, also the ones that are not saved yet)
+# or an address somewhere else, which is as good. For a file of the record there is a
+# button that opens it in a dialog (the node of the file of the form, which is moved
+# there while it is edited: its fields stay in the form), and when there is no uri a
+# button that makes a file and refers to it, so that files are made and changed where
+# they are used, and not only on the tab of the files (scripts/file_reference.js).
+class FileReferenceWidget(deform.widget.TextInputWidget):
+    template = "file_reference"
+    readonly_template = "file_reference"
+
+    def __init__(self, prefix: str, **kw):
+        super().__init__(**kw)
+        self.prefix = prefix
+
+    def serialize(self, field, cstruct, **kw):
+        static.file_reference_js.need()
+        static.bootstrap_icons_css.need()
+        if cstruct in (colander.null, None):
+            cstruct = ""
+        kw.setdefault("prefix", self.prefix)
+        return super().serialize(field, cstruct, **kw)
 
 
 # the language of a resource (`schema:inLanguage`): a text input for the code, with the
@@ -602,8 +650,10 @@ class TabsWidget(deform.widget.FormWidget):
     @staticmethod
     def _count(cstruct, name: str) -> int:
         values = cstruct.get(name) if isinstance(cstruct, dict) else None
-        if isinstance(values, list):
-            return len(values)
+        if isinstance(values, list):  # (a file marked deleted is not counted)
+            return sum(
+                1 for v in values if not (isinstance(v, dict) and v.get("deletedAt"))
+            )
         return 0
 
 
@@ -674,6 +724,12 @@ def leaf_node(
     )
     if integer:
         text.datatype = XSD_NS.integer  # written as an xsd:integer, not as text
+    if ox.NamedNode(XSD_NS.boolean) in shapes._objects(prop, "datatype"):
+        text.datatype = XSD_NS.boolean  # written as an xsd:boolean, not as text
+    if ox.NamedNode(XSD_NS.dateTime) in shapes._objects(prop, "datatype"):
+        text.datatype = XSD_NS.dateTime  # written as an xsd:dateTime, not as text
+    if shapes.wants_hidden_input(prop):
+        text.widget = deform.widget.HiddenWidget()
     area = shapes.wants_text_area(prop)
     if area:
         text.widget = deform.widget.TextAreaWidget(rows=4, cols=None)
